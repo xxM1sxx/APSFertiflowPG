@@ -34,8 +34,8 @@ export default function Login() {
 
   return (
     <AuthLayout 
-      title="Login ke SiLagung" 
-      subtitle="Sistem Informasi Smart Farming"
+      title="Login APS Fertiflow" 
+      subtitle="Smart Farming"
     >
       <form onSubmit={handleSubmit} className="space-y-4 sm:space-y-6">
         {error && <div className="error-message text-sm sm:text-base">{error}</div>}

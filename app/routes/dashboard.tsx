@@ -1253,7 +1253,7 @@ export default function Dashboard() {
       <div className={`fixed inset-y-0 left-0 z-40 w-64 bg-white shadow-lg h-full overflow-y-auto transform transition-transform duration-300 ease-in-out ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'} md:translate-x-0`}>
         <div className="p-6 border-b border-gray-200">
           <div>
-            <h2 className="text-2xl font-bold text-blue-600">SiLagung</h2>
+            <h2 className="text-2xl font-bold text-blue-600">APS Fertiflow</h2>
             <p className="text-sm text-gray-500 mt-1">Smart Fertigation System</p>
           </div>
           
