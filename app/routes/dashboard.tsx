@@ -50,6 +50,7 @@ export default function Dashboard() {
     pump: false
   });
 
+
   // VFD frequency state for pump control
   const [pumpFrequency, setPumpFrequency] = useState(50); // Default 50 Hz
   
@@ -61,6 +62,8 @@ export default function Dashboard() {
     ultrasonic1: 0,    // cm
     ultrasonic2: 0     // cm
   });
+  const [modeAuto, setModeAuto] = useState(false);
+  const [modePending, setModePending] = useState(false);
 
   const [pressureDemoValue, setPressureDemoValue] = useState(0);
   const [waterFlowDemoValue, setWaterFlowDemoValue] = useState(0);
@@ -92,9 +95,15 @@ export default function Dashboard() {
   const [selectedPhaseForSchedule, setSelectedPhaseForSchedule] = useState<string | null>(null);
   const [phaseScheduleForm, setPhaseScheduleForm] = useState({ time: '08:00' });
   const [isPhaseScheduleLoading, setIsPhaseScheduleLoading] = useState(false);
+  const [phaseScheduleError, setPhaseScheduleError] = useState('');
 
   // Fertigation management phase schedules
   const [fertigationPhaseSchedules, setFertigationPhaseSchedules] = useState<{[phaseId: string]: IrrigationSchedule[]}>({});
+
+  const [scheduleSendPending, setScheduleSendPending] = useState(false);
+  const [scheduleSendMessage, setScheduleSendMessage] = useState('');
+  const [configSaveMessage, setConfigSaveMessage] = useState('');
+  const [sidebarOpen, setSidebarOpen] = useState(true);
 
   // Map UI controls to relay numbers
   const relayMapping = {
@@ -121,14 +130,6 @@ export default function Dashboard() {
     
     console.log(`Publishing control message for ${relayName}:`, message);
     publish(mqttTopics.control, message);
-    
-    // Clear pending state after timeout (fallback if no ESP32 response)
-    setTimeout(() => {
-      setPendingStates(prev => ({
-        ...prev,
-        [relayName]: false
-      }));
-    }, 5000); // 5 second timeout
   };
 
   // Handler untuk menerima data sensor dari MQTT
@@ -256,8 +257,6 @@ export default function Dashboard() {
       
       console.log('🔄 Setting new relay states:', newRelayStates);
       setRelayStates(newRelayStates);
-      
-      // Clear all pending states since we received ESP32 feedback
       setPendingStates({
         valve1: false,
         valve2: false,
@@ -266,8 +265,12 @@ export default function Dashboard() {
         valve5: false,
         pump: false
       });
-      
-      console.log('✅ Cleared all pending states after ESP32 feedback');
+      if (typeof relayData.mode === 'string') {
+        const m = relayData.mode.toLowerCase();
+        const auto = m === 'auto';
+        setModeAuto(auto);
+        setModePending(false);
+      }
       
       // Save to database
       const { error } = await upsertRelayStatus(relayStatus);
@@ -278,6 +281,33 @@ export default function Dashboard() {
       }
     } catch (error) {
       console.error('❌ Error parsing relay status message:', error, 'Raw message:', message);
+    }
+  };
+
+  const toggleSystemMode = (toAuto: boolean) => {
+    setModePending(true);
+    const msg = { mode: toAuto ? 'auto' : 'manual' };
+    publish(mqttTopics.control, msg);
+  };
+
+  const handleControlFeedback = async (message: string) => {
+    try {
+      const feedback = JSON.parse(message);
+      const valveNum: number = Number(feedback.valve);
+      const action: string = String(feedback.action || '').toLowerCase();
+      const status: string = String(feedback.status || '').toLowerCase();
+
+      const key: keyof typeof relayStates = valveNum === 6 ? 'pump' : (`valve${valveNum}` as keyof typeof relayStates);
+
+      if (!(key in relayStates)) return;
+
+      if (status === 'success') {
+        // rely on system topic to update actual state
+      }
+
+      setPendingStates(prev => ({ ...prev, [key]: false }));
+    } catch (error) {
+      console.error('❌ Error parsing control feedback message:', error, 'Raw message:', message);
     }
   };
 
@@ -363,8 +393,8 @@ export default function Dashboard() {
           loadFertigationData();
           // Load relay states from database
           loadRelayStates();
-          // Load latest sensor data from database
-          loadLatestSensorData();
+          // Load latest sensor data from database (await to ensure dashboard shows freshest values)
+          await loadLatestSensorData();
           
           // Setup MQTT connection with manager
           setMqttStatus('Menghubungkan...');
@@ -376,13 +406,21 @@ export default function Dashboard() {
               setMqttStatus('Terhubung ke MQTT broker');
               console.log('MQTT connected successfully');
               
-              // Subscribe ke topik sensor
-              console.log('Subscribing to silagung/sensor topic...');
-              subscribeTopic(mqttTopics.sensor, handleSensorData);
-              
-              // Subscribe ke topik relay status
-              console.log('Subscribing to silagung/system topic...');
-              subscribeTopic('silagung/system', handleRelayStatus);
+          // Subscribe ke topik sensor
+          console.log('Subscribing to silagung/sensor topic...');
+          subscribeTopic(mqttTopics.sensor, handleSensorData);
+          
+          // Subscribe ke topik relay status
+          console.log('Subscribing to silagung/system topic...');
+          subscribeTopic('silagung/system', handleRelayStatus);
+          
+          // Subscribe ke feedback kontrol
+          console.log('Subscribing to silagung/control/feedback topic...');
+          subscribeTopic(mqttTopics.feedback, handleControlFeedback);
+
+          // Subscribe ke ACK konfigurasi irigasi
+          console.log('Subscribing to silagung/irrigation/ack topic...');
+          subscribeTopic(mqttTopics.irrigationAck, handleIrrigationAck);
               
               console.log('All MQTT subscriptions completed');
             } else {
@@ -411,6 +449,7 @@ export default function Dashboard() {
     return () => {
       unsubscribeTopic(mqttTopics.sensor);
       unsubscribeTopic('silagung/system');
+      unsubscribeTopic(mqttTopics.irrigationAck);
       if (connectionCleanup) {
         connectionCleanup();
       }
@@ -433,6 +472,19 @@ export default function Dashboard() {
     }, 1500);
     return () => clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    if (phaseScheduleError) {
+      const t = setTimeout(() => setPhaseScheduleError(''), 4000);
+      return () => clearTimeout(t);
+    }
+  }, [phaseScheduleError]);
+
+  useEffect(() => {
+    if (activeMenu === 'analytics') {
+      loadFertigationData();
+    }
+  }, [activeMenu]);
 
 
 
@@ -606,7 +658,7 @@ export default function Dashboard() {
 
   const updateLandPhase = async (landId: string, phaseId: string) => {
     try {
-      const { error } = await updateFertigationLand(landId, { current_phase_id: phaseId });
+      const { error } = await updateFertigationLand(landId, { current_phase_id: phaseId || null });
       if (error) {
         console.error('Error updating land phase:', error);
         return;
@@ -614,10 +666,23 @@ export default function Dashboard() {
       // Reload data to get updated phase info
       await loadFertigationData();
       
-      // Send all lands configuration to ESP32 via MQTT in one batch
-      await sendAllLandsConfigToESP32();
+      setConfigSaveMessage('Konfigurasi berhasil disimpan');
+      setTimeout(() => setConfigSaveMessage(''), 5000);
     } catch (error) {
       console.error('Error updating land phase:', error);
+    }
+  };
+
+  const toggleLandActive = async (landId: string, isActive: boolean) => {
+    try {
+      const { error } = await updateFertigationLand(landId, { is_active: isActive });
+      if (error) {
+        console.error('Error updating land active state:', error);
+        return;
+      }
+      await loadFertigationData();
+    } catch (error) {
+      console.error('Error updating land active state:', error);
     }
   };
 
@@ -643,8 +708,9 @@ export default function Dashboard() {
       // Calculate water per schedule based on active schedules
       const activeSchedules = (schedules || []).filter(schedule => schedule.is_active);
       const activeScheduleCount = activeSchedules.length;
-      const waterPerSchedule = activeScheduleCount > 0 ? 
-        Math.round((phase.kebutuhan_air || 0) / activeScheduleCount * 100) / 100 : // Round to 2 decimal places
+      const isEmpty = !land.current_phase_id;
+      const waterPerSchedule = !isEmpty && activeScheduleCount > 0 ? 
+        Math.round((phase.kebutuhan_air || 0) / activeScheduleCount * 100) / 100 :
         0;
 
       // Generate configId based on land name
@@ -671,7 +737,7 @@ export default function Dashboard() {
         waterPerSchedule: waterPerSchedule,
         targetEC: phase.target_ec || 0,
         irrigationType: phase.jenis_irigasi,
-        schedules: (schedules || []).map(schedule => ({
+        schedules: isEmpty ? [] : (schedules || []).map(schedule => ({
           time: schedule.time,
           isActive: schedule.is_active
         }))
@@ -693,51 +759,73 @@ export default function Dashboard() {
   // Function to send all lands configuration to ESP32 in one batch payload
   const sendAllLandsConfigToESP32 = async () => {
     try {
+      setScheduleSendPending(true);
+      setScheduleSendMessage('Mengirim konfigurasi');
       const allConfigs: IrrigationConfig[] = [];
 
       for (const land of fertigationLands) {
+        // Generate configId based on land name
+        let configId = 1; // Default configId
+        if (land.name.toLowerCase().includes('lahan 1')) {
+          configId = 1;
+        } else if (land.name.toLowerCase().includes('lahan 2')) {
+          configId = 2;
+        } else if (land.name.toLowerCase().includes('lahan 3')) {
+          configId = 3;
+        } else {
+          const landIndex = fertigationLands.findIndex(l => l.id === land.id);
+          configId = landIndex >= 0 ? landIndex + 1 : 1;
+        }
+
         if (land.current_phase_id) {
           const phase = plantingPhases.find(p => p.id === land.current_phase_id);
           if (!phase) {
             console.warn(`Phase not found for land ${land.name}`);
+            // Fallback: send empty schedule config
+            const emptyConfig: IrrigationConfig = {
+              configId,
+              landName: land.name,
+              phaseName: '',
+              waterRequirement: 0,
+              waterPerSchedule: 0,
+              targetEC: 0,
+              irrigationType: 'air',
+              schedules: []
+            };
+            allConfigs.push(emptyConfig);
             continue;
           }
 
-          // Get irrigation schedules for this phase
           const { data: schedules, error: schedulesError } = await getIrrigationSchedulesByPhase(land.current_phase_id);
           if (schedulesError) {
             console.error(`Error getting irrigation schedules for ${land.name}:`, schedulesError);
+            // Fallback to empty schedule config
+            const emptyConfig: IrrigationConfig = {
+              configId,
+              landName: land.name,
+              phaseName: phase.nama_fase_tanam,
+              waterRequirement: phase.kebutuhan_air || 0,
+              waterPerSchedule: 0,
+              targetEC: phase.target_ec || 0,
+              irrigationType: phase.jenis_irigasi,
+              schedules: []
+            };
+            allConfigs.push(emptyConfig);
             continue;
           }
 
-          // Calculate water per schedule based on active schedules
           const activeSchedules = (schedules || []).filter(schedule => schedule.is_active);
           const activeScheduleCount = activeSchedules.length;
           const waterPerSchedule = activeScheduleCount > 0 ? 
-            Math.round((phase.kebutuhan_air || 0) / activeScheduleCount * 100) / 100 : // Round to 2 decimal places
+            Math.round((phase.kebutuhan_air || 0) / activeScheduleCount * 100) / 100 :
             0;
 
-          // Generate configId based on land name
-          let configId = 1; // Default configId
-          if (land.name.toLowerCase().includes('lahan 1')) {
-            configId = 1;
-          } else if (land.name.toLowerCase().includes('lahan 2')) {
-            configId = 2;
-          } else if (land.name.toLowerCase().includes('lahan 3')) {
-            configId = 3;
-          } else {
-            // If land name doesn't match pattern, use a hash-based approach or sequential ID
-            const landIndex = fertigationLands.findIndex(l => l.id === land.id);
-            configId = landIndex >= 0 ? landIndex + 1 : 1;
-          }
-
-          // Prepare irrigation configuration data
           const irrigationConfig: IrrigationConfig = {
-            configId: configId,
+            configId,
             landName: land.name,
             phaseName: phase.nama_fase_tanam,
             waterRequirement: phase.kebutuhan_air || 0,
-            waterPerSchedule: waterPerSchedule,
+            waterPerSchedule,
             targetEC: phase.target_ec || 0,
             irrigationType: phase.jenis_irigasi,
             schedules: (schedules || []).map(schedule => ({
@@ -747,6 +835,19 @@ export default function Dashboard() {
           };
 
           allConfigs.push(irrigationConfig);
+        } else {
+          // No phase selected: send empty schedule config
+          const emptyConfig: IrrigationConfig = {
+            configId,
+            landName: land.name,
+            phaseName: '',
+            waterRequirement: 0,
+            waterPerSchedule: 0,
+            targetEC: 0,
+            irrigationType: 'air',
+            schedules: []
+          };
+          allConfigs.push(emptyConfig);
         }
       }
 
@@ -765,6 +866,9 @@ export default function Dashboard() {
       }
     } catch (error) {
       console.error('Error sending batch config to ESP32:', error);
+    }
+    finally {
+      setTimeout(() => setScheduleSendPending(false), 10000);
     }
   };
 
@@ -788,6 +892,8 @@ export default function Dashboard() {
       
       // Reload all fertigation data to get updated schedules
       await loadFertigationData();
+      setConfigSaveMessage('Konfigurasi berhasil disimpan');
+      setTimeout(() => setConfigSaveMessage(''), 5000);
     } catch (error) {
       console.error('Error adding irrigation schedule:', error);
     }
@@ -803,6 +909,8 @@ export default function Dashboard() {
       
       // Reload all fertigation data to get updated schedules
       await loadFertigationData();
+      setConfigSaveMessage('Konfigurasi berhasil disimpan');
+      setTimeout(() => setConfigSaveMessage(''), 5000);
     } catch (error) {
       console.error('Error removing irrigation schedule:', error);
     }
@@ -819,6 +927,8 @@ export default function Dashboard() {
       
       // Reload all fertigation data to get updated schedules
       await loadFertigationData();
+      setConfigSaveMessage('Konfigurasi berhasil disimpan');
+      setTimeout(() => setConfigSaveMessage(''), 5000);
     } catch (error) {
       console.error('Error updating irrigation schedule:', error);
     }
@@ -844,9 +954,16 @@ export default function Dashboard() {
   const addPhaseIrrigationSchedule = async (phaseId: string) => {
     setIsPhaseScheduleLoading(true);
     try {
+      setPhaseScheduleError('');
+      const { data: existingSchedules } = await getIrrigationSchedulesByPhase(phaseId);
+      const normalized = normalizeTime(phaseScheduleForm.time);
+      if ((existingSchedules || []).some(s => normalizeTime(s.time) === normalized)) {
+        setPhaseScheduleError('Jadwal dengan jam yang sama sudah ada di fase ini');
+        return;
+      }
       const newSchedule = {
         phase_id: phaseId,
-        time: phaseScheduleForm.time,
+        time: normalized,
         is_active: true
       };
       
@@ -859,11 +976,9 @@ export default function Dashboard() {
       // Reset form
       setPhaseScheduleForm({ time: '08:00' });
       
-      // Reload schedules for this phase
+      // Reload schedules untuk fase ini, tampilkan notifikasi simpan lokal (tanpa kirim MQTT)
       await loadPhaseIrrigationSchedules(phaseId);
-      
-      // Send updated irrigation configuration to ESP32 for all lands using this phase
-      await sendPhaseConfigToESP32(phaseId);
+      await loadFertigationData();
     } catch (error) {
       console.error('Error adding phase irrigation schedule:', error);
     } finally {
@@ -871,18 +986,30 @@ export default function Dashboard() {
     }
   };
 
-  // Function to send phase configuration to ESP32 for all lands using this phase
-  const sendPhaseConfigToESP32 = async (phaseId: string) => {
+  // Kirim konfigurasi hanya melalui tombol Save Konfigurasi di Manage Irrigation
+
+  const handleIrrigationAck = (message: string) => {
     try {
-      // Send all lands configuration to ESP32 via MQTT in one batch
-      await sendAllLandsConfigToESP32();
+      const data = JSON.parse(message);
+      if (data?.type === 'irrigation_config_ack') {
+        if (data.mode === 'single') {
+          setScheduleSendMessage(`Jadwal untuk ${data.landName} tersimpan di ESP (ID ${data.configId}).`);
+        } else if (data.mode === 'batch') {
+          setScheduleSendMessage(`Jadwal tersimpan: ${data.success}/${data.total}.`);
+        } else {
+          setScheduleSendMessage('Jadwal tersimpan.');
+        }
+        setScheduleSendPending(false);
+        setTimeout(() => setScheduleSendMessage(''), 8000);
+      }
     } catch (error) {
-      console.error('Error sending phase config to ESP32:', error);
+      console.error('Error parsing irrigation ack:', error, 'Raw:', message);
     }
   };
 
   const removePhaseIrrigationSchedule = async (scheduleId: string, phaseId: string) => {
     try {
+      setPhaseScheduleError('');
       const { error } = await deleteIrrigationSchedule(scheduleId);
       if (error) {
         console.error('Error removing phase irrigation schedule:', error);
@@ -891,6 +1018,7 @@ export default function Dashboard() {
       
       // Reload schedules for this phase
       await loadPhaseIrrigationSchedules(phaseId);
+      await loadFertigationData();
     } catch (error) {
       console.error('Error removing phase irrigation schedule:', error);
     }
@@ -898,7 +1026,16 @@ export default function Dashboard() {
 
   const updatePhaseIrrigationScheduleField = async (scheduleId: string, phaseId: string, field: string, value: any) => {
     try {
-      const updates: Partial<IrrigationSchedule> = { [field]: value };
+      if (field === 'time') {
+        setPhaseScheduleError('');
+        const { data: existingSchedules } = await getIrrigationSchedulesByPhase(phaseId);
+        const normalized = normalizeTime(value);
+        if ((existingSchedules || []).some(s => normalizeTime(s.time) === normalized && s.id !== scheduleId)) {
+          setPhaseScheduleError('Jadwal dengan jam yang sama sudah ada di fase ini');
+          return;
+        }
+      }
+      const updates: Partial<IrrigationSchedule> = { [field]: field === 'time' ? normalizeTime(value) : value };
       const { error } = await updateIrrigationSchedule(scheduleId, updates);
       if (error) {
         console.error('Error updating phase irrigation schedule:', error);
@@ -907,9 +1044,7 @@ export default function Dashboard() {
       
       // Reload schedules for this phase
       await loadPhaseIrrigationSchedules(phaseId);
-      
-      // Send updated irrigation configuration to ESP32 for all lands using this phase
-      await sendPhaseConfigToESP32(phaseId);
+      await loadFertigationData();
     } catch (error) {
       console.error('Error updating phase irrigation schedule:', error);
     }
@@ -956,6 +1091,7 @@ export default function Dashboard() {
         <h2 className="text-xl font-semibold text-gray-800 mb-4">Kontrol Langsung</h2>
         
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          
           {/* Valve Controls */}
           <div className="bg-gray-50 p-4 rounded-lg">
             <h3 className="text-lg font-medium text-gray-700 mb-3">Kontrol Valve</h3>
@@ -965,16 +1101,16 @@ export default function Dashboard() {
                 <span className="font-medium">Valve Nutrisi</span>
                 <button
                   onClick={() => toggleRelay('valve1')}
-                  disabled={pendingStates.valve1}
-                  className={`px-4 py-2 rounded-md font-medium transition-colors ${
-                    pendingStates.valve1
-                      ? 'bg-yellow-400 text-white cursor-not-allowed'
-                      : relayStates.valve1 
-                        ? 'bg-green-500 text-white' 
-                        : 'bg-gray-200 text-gray-700 hover:bg-gray-300'
-                  }`}
+                  disabled={modeAuto || pendingStates.valve1}
+                className={`px-4 py-2 rounded-md font-medium transition-colors ${
+                  modeAuto || pendingStates.valve1
+                    ? 'bg-yellow-400 text-white cursor-not-allowed'
+                    : relayStates.valve1 
+                      ? 'bg-green-500 text-white' 
+                      : 'bg-gray-200 text-gray-700 hover:bg-gray-300'
+                }`}
                 >
-                  {pendingStates.valve1 ? 'MENUNGGU...' : (relayStates.valve1 ? 'ON' : 'OFF')}
+                  {relayStates.valve1 ? 'ON' : 'OFF'}
                 </button>
               </div>
               
@@ -982,16 +1118,16 @@ export default function Dashboard() {
                 <span className="font-medium">Valve Air</span>
                 <button
                   onClick={() => toggleRelay('valve2')}
-                  disabled={pendingStates.valve2}
-                  className={`px-4 py-2 rounded-md font-medium transition-colors ${
-                    pendingStates.valve2
-                      ? 'bg-yellow-400 text-white cursor-not-allowed'
-                      : relayStates.valve2 
-                        ? 'bg-green-500 text-white' 
-                        : 'bg-gray-200 text-gray-700 hover:bg-gray-300'
-                  }`}
+                  disabled={modeAuto || pendingStates.valve2}
+                className={`px-4 py-2 rounded-md font-medium transition-colors ${
+                  modeAuto || pendingStates.valve2
+                    ? 'bg-yellow-400 text-white cursor-not-allowed'
+                    : relayStates.valve2 
+                      ? 'bg-green-500 text-white' 
+                      : 'bg-gray-200 text-gray-700 hover:bg-gray-300'
+                }`}
                 >
-                  {pendingStates.valve2 ? 'MENUNGGU...' : (relayStates.valve2 ? 'ON' : 'OFF')}
+                  {relayStates.valve2 ? 'ON' : 'OFF'}
                 </button>
               </div>
               
@@ -999,16 +1135,16 @@ export default function Dashboard() {
                 <span className="font-medium">Valve Lahan 1</span>
                 <button
                   onClick={() => toggleRelay('valve3')}
-                  disabled={pendingStates.valve3}
-                  className={`px-4 py-2 rounded-md font-medium transition-colors ${
-                    pendingStates.valve3
-                      ? 'bg-yellow-400 text-white cursor-not-allowed'
-                      : relayStates.valve3 
-                        ? 'bg-green-500 text-white' 
-                        : 'bg-gray-200 text-gray-700 hover:bg-gray-300'
-                  }`}
+                  disabled={modeAuto || pendingStates.valve3}
+                className={`px-4 py-2 rounded-md font-medium transition-colors ${
+                  modeAuto || pendingStates.valve3
+                    ? 'bg-yellow-400 text-white cursor-not-allowed'
+                    : relayStates.valve3 
+                      ? 'bg-green-500 text-white' 
+                      : 'bg-gray-200 text-gray-700 hover:bg-gray-300'
+                }`}
                 >
-                  {pendingStates.valve3 ? 'MENUNGGU...' : (relayStates.valve3 ? 'ON' : 'OFF')}
+                  {relayStates.valve3 ? 'ON' : 'OFF'}
                 </button>
               </div>
               
@@ -1016,16 +1152,16 @@ export default function Dashboard() {
                 <span className="font-medium">Valve Lahan 2</span>
                 <button
                   onClick={() => toggleRelay('valve4')}
-                  disabled={pendingStates.valve4}
-                  className={`px-4 py-2 rounded-md font-medium transition-colors ${
-                    pendingStates.valve4
-                      ? 'bg-yellow-400 text-white cursor-not-allowed'
-                      : relayStates.valve4 
-                        ? 'bg-green-500 text-white' 
-                        : 'bg-gray-200 text-gray-700 hover:bg-gray-300'
-                  }`}
+                  disabled={modeAuto || pendingStates.valve4}
+                className={`px-4 py-2 rounded-md font-medium transition-colors ${
+                  modeAuto || pendingStates.valve4
+                    ? 'bg-yellow-400 text-white cursor-not-allowed'
+                    : relayStates.valve4 
+                      ? 'bg-green-500 text-white' 
+                      : 'bg-gray-200 text-gray-700 hover:bg-gray-300'
+                }`}
                 >
-                  {pendingStates.valve4 ? 'MENUNGGU...' : (relayStates.valve4 ? 'ON' : 'OFF')}
+                  {relayStates.valve4 ? 'ON' : 'OFF'}
                 </button>
               </div>
               
@@ -1033,16 +1169,16 @@ export default function Dashboard() {
                 <span className="font-medium">Valve Lahan 3</span>
                 <button
                   onClick={() => toggleRelay('valve5')}
-                  disabled={pendingStates.valve5}
-                  className={`px-4 py-2 rounded-md font-medium transition-colors ${
-                    pendingStates.valve5
-                      ? 'bg-yellow-400 text-white cursor-not-allowed'
-                      : relayStates.valve5 
-                        ? 'bg-green-500 text-white' 
-                        : 'bg-gray-200 text-gray-700 hover:bg-gray-300'
-                  }`}
+                  disabled={modeAuto || pendingStates.valve5}
+                className={`px-4 py-2 rounded-md font-medium transition-colors ${
+                  modeAuto || pendingStates.valve5
+                    ? 'bg-yellow-400 text-white cursor-not-allowed'
+                    : relayStates.valve5 
+                      ? 'bg-green-500 text-white' 
+                      : 'bg-gray-200 text-gray-700 hover:bg-gray-300'
+                }`}
                 >
-                  {pendingStates.valve5 ? 'MENUNGGU...' : (relayStates.valve5 ? 'ON' : 'OFF')}
+                  {relayStates.valve5 ? 'ON' : 'OFF'}
                 </button>
               </div>
             </div>
@@ -1057,82 +1193,23 @@ export default function Dashboard() {
                 <span className="font-medium">Pompa</span>
                 <button
                   onClick={() => toggleRelay('pump')}
-                  disabled={pendingStates.pump}
-                  className={`px-4 py-2 rounded-md font-medium transition-colors ${
-                    pendingStates.pump
-                      ? 'bg-yellow-400 text-white cursor-not-allowed'
-                      : relayStates.pump 
-                        ? 'bg-green-500 text-white' 
-                        : 'bg-gray-200 text-gray-700 hover:bg-gray-300'
-                  }`}
+                  disabled={modeAuto || pendingStates.pump}
+                className={`px-4 py-2 rounded-md font-medium transition-colors ${
+                  modeAuto || pendingStates.pump
+                    ? 'bg-yellow-400 text-white cursor-not-allowed'
+                    : relayStates.pump 
+                      ? 'bg-green-500 text-white' 
+                      : 'bg-gray-200 text-gray-700 hover:bg-gray-300'
+                }`}
                 >
-                  {pendingStates.pump ? 'MENUNGGU...' : (relayStates.pump ? 'ON' : 'OFF')}
+                  {relayStates.pump ? 'ON' : 'OFF'}
                 </button>
               </div>
             </div>
           </div>
         </div>
         
-        {/* Sensor Data Display */}
-        <div className="mt-8">
-          <h3 className="text-lg font-medium text-gray-700 mb-3">Data Sensor</h3>
-          
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-            <div className="bg-blue-50 p-3 rounded-lg">
-              <div className="text-sm text-blue-700">Aliran Air</div>
-              <div className="text-xl font-semibold">{sensorData.waterFlow} L/min</div>
-            </div>
-
-            {/* Ultrasonic Sensors */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8 items-stretch">
-              {/* Ultrasonic 1 Sensor */}
-              <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 h-full">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="text-sm font-medium text-gray-600">Water</p>
-                    <p className="text-2xl font-bold text-gray-900">{sensorData.ultrasonic1.toFixed(0)}</p>
-                    <p className="text-sm text-blue-600 mt-1">cm</p>
-                  </div>
-                  <div className="p-3 bg-blue-50 rounded-full">
-                    <svg className="w-6 h-6 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11H5m14-7H5m14 14H5m14-7H5" />
-                      <circle cx="12" cy="12" r="3" />
-                    </svg>
-                  </div>
-                </div>
-              </div>
-              
-              {/* Ultrasonic 2 Sensor */}
-              <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 h-full">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="text-sm font-medium text-gray-600">Ultrasonic 2</p>
-                    <p className="text-2xl font-bold text-gray-900">{sensorData.ultrasonic2.toFixed(0)}</p>
-                    <p className="text-sm text-green-600 mt-1">cm</p>
-                  </div>
-                  <div className="p-3 bg-green-50 rounded-full">
-                    <svg className="w-6 h-6 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11H5m14-7H5m14 14H5m14-7H5" />
-                      <circle cx="12" cy="12" r="3" />
-                    </svg>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="bg-green-50 p-3 rounded-lg">
-              <div className="text-sm text-green-700">Tekanan</div>
-              <div className="text-xl font-semibold">{sensorData.pressure} Bar</div>
-            </div>
-            
-            <div className="bg-purple-50 p-3 rounded-lg">
-              <div className="text-sm text-purple-700">EC</div>
-              <div className="text-xl font-semibold">{sensorData.ec} μs/cm</div>
-            </div>
-            
-            
-          </div>
-        </div>
+        
       </div>
     );
   };
@@ -1143,11 +1220,42 @@ export default function Dashboard() {
 
   return (
     <div className="min-h-screen bg-gray-50 flex">
+      {sidebarOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-black/30 md:hidden"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
+      {phaseScheduleError && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
+          <div className="bg-white rounded-lg shadow-xl w-[92%] max-w-md p-5">
+            <div className="flex items-center gap-3 mb-3">
+              <div className="p-2 rounded-full bg-red-100 text-red-600">
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01M12 5a7 7 0 100 14 7 7 0 000-14z" />
+                </svg>
+              </div>
+              <span className="font-semibold text-red-700">Pemberitahuan</span>
+              <button onClick={() => setPhaseScheduleError('')} className="ml-auto text-gray-500 hover:text-gray-700">
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+            <div className="text-sm text-gray-800">{phaseScheduleError}</div>
+            <div className="mt-4 flex justify-end">
+              <button onClick={() => setPhaseScheduleError('')} className="px-4 py-2 rounded bg-red-600 text-white hover:bg-red-700">Tutup</button>
+            </div>
+          </div>
+        </div>
+      )}
       {/* Sidebar */}
-      <div className="w-64 bg-white shadow-lg fixed h-full overflow-y-auto">
+      <div className={`fixed inset-y-0 left-0 z-40 w-64 bg-white shadow-lg h-full overflow-y-auto transform transition-transform duration-300 ease-in-out ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'} md:translate-x-0`}>
         <div className="p-6 border-b border-gray-200">
-          <h2 className="text-2xl font-bold text-blue-600">SiLagung</h2>
-          <p className="text-sm text-gray-500 mt-1">Smart Fertigation System</p>
+          <div>
+            <h2 className="text-2xl font-bold text-blue-600">SiLagung</h2>
+            <p className="text-sm text-gray-500 mt-1">Smart Fertigation System</p>
+          </div>
           
           {/* MQTT Status */}
           <div className="mt-4 p-3 bg-gray-50 rounded-lg">
@@ -1242,92 +1350,44 @@ export default function Dashboard() {
       </div>
 
       {/* Main Content */}
-      <div className="flex-1 p-8 ml-64">
+      <div className={`flex-1 p-4 sm:p-6 md:p-8 ${sidebarOpen ? 'ml-0 md:ml-64' : 'ml-0'}`}>
+        
         {/* Header */}
-        <div className="mb-8">
-          <h1 className="text-3xl font-bold text-gray-900">
+        <div className="mb-6 md:mb-8 flex items-center gap-3">
+          <button
+            type="button"
+            aria-label="Toggle sidebar"
+            aria-expanded={sidebarOpen}
+            onClick={() => setSidebarOpen(s => !s)}
+            className="inline-flex items-center p-2 rounded-lg bg-white border border-gray-200 text-gray-600 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors md:hidden"
+          >
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={sidebarOpen ? "M6 18L18 6M6 6l12 12" : "M4 6h16M4 12h16M4 18h16"} />
+            </svg>
+          </button>
+          <h1 className="text-2xl md:text-3xl font-bold text-gray-900">
             {activeMenu === 'dashboard' && 'Direct Controll'}
             {activeMenu === 'analytics' && 'Manage Irrigation'}
             {activeMenu === 'settings' && 'Setting'}
             {activeMenu === 'account' && 'Account'}
           </h1>
-          <p className="text-gray-600 mt-2">
+          </div>
+          <p className="text-gray-600 mt-1 md:mt-2">
             {activeMenu === 'dashboard' && 'Kontrol langsung sistem fertigasi dan monitoring sensor'}
             {activeMenu === 'analytics' && 'Kelola jadwal penyiraman dan lahan fertigasi'}
             {activeMenu === 'settings' && 'Konfigurasi fase tanam dan parameter fertigasi'}
             {activeMenu === 'account' && 'Kelola informasi akun dan keamanan Anda'}
           </p>
-        </div>
+        
         
         {/* Dashboard Content */}
         {activeMenu === 'dashboard' && (
           <>
-            {/* Sensor Data Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-6 mb-8 items-stretch">
-              {/* Water Flow Sensor */}
-              <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 h-full">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="text-sm font-medium text-gray-600">Water Flow</p>
-                    <p className="text-2xl font-bold text-gray-900">{sensorData.waterFlow.toFixed(1)}</p>
-                    <p className="text-sm text-blue-600 mt-1">L/min</p>
-                  </div>
-                  <div className="p-3 bg-blue-50 rounded-full">
-                    {/* Droplet Faucet SVG Icon */}
-                    <svg className="w-6 h-6 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 2.69l5.66 5.66a8 8 0 11-11.31 0L12 2.69zM12 12v6m-3-3h6" />
-                    </svg>
-                  </div>
-                </div>
-              </div>
-              
-              {/* Pressure Sensor */}
-              <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 h-full">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="text-sm font-medium text-gray-600">Pressure</p>
-                    <p className="text-2xl font-bold text-gray-900">{sensorData.pressure.toFixed(1)}</p>
-                    <p className="text-sm text-green-600 mt-1">Bar</p>
-                  </div>
-                  <div className="p-3 bg-green-50 rounded-full">
-                    {/* Pressure gauge icon with needle */}
-                    <svg className="w-6 h-6 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      {/* Gauge body */}
-                      <circle cx="12" cy="12" r="9" strokeWidth="1.5" stroke="currentColor" fill="none"/>
-                      {/* Needle pointing to 2 o'clock */}
-                      <line x1="12" y1="12" x2="17" y2="7" strokeWidth="1.5" stroke="currentColor" strokeLinecap="round"/>
-                      {/* Center pivot */}
-                      <circle cx="12" cy="12" r="1.5" fill="currentColor"/>
-                      {/* Scale marks */}
-                      <line x1="7" y1="12" x2="8" y2="12" strokeWidth="1" stroke="currentColor"/>
-                      <line x1="12" y1="7" x2="12" y2="8" strokeWidth="1" stroke="currentColor"/>
-                      <line x1="17" y1="12" x2="16" y2="12" strokeWidth="1" stroke="currentColor"/>
-                    </svg>
-                  </div>
-                </div>
-              </div>
-              
-              {/* EC Sensor */}
-              <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 h-full">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="text-sm font-medium text-gray-600">EC (Conductivity)</p>
-                    <p className="text-2xl font-bold text-gray-900">{sensorData.ec.toFixed(1)}</p>
-                    <p className="text-sm text-yellow-600 mt-1">us/cm</p>
-                  </div>
-                  <div className="p-3 bg-yellow-50 rounded-full">
-                    <svg className="w-6 h-6 text-yellow-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-                    </svg>
-                  </div>
-                </div>
-              </div>
-              
-            </div>
+            
 
             {/* Gauge Meters */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8 items-stretch">
-              <div className="bg-white p-8 rounded-xl shadow-sm border border-gray-100 h-full min-h-[300px]">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6 mb-6 sm:mb-8 items-stretch">
+              <div className="bg-white p-4 sm:p-6 lg:p-8 rounded-xl shadow-sm border border-gray-100 h-full min-h-[280px] sm:min-h-[300px] overflow-hidden">
                 <Gauge
                   label="Waterflow"
                   value={sensorData.waterFlow}
@@ -1374,46 +1434,11 @@ export default function Dashboard() {
               </div>
             </div>
 
-            {/* Ultrasonic Sensors (Cards) */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8 items-stretch">
-              {/* Ultrasonic 1 Sensor */}
-              <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 h-full">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="text-sm font-medium text-gray-600">Nutrient Level</p>
-                    <p className="text-2xl font-bold text-gray-900">{sensorData.ultrasonic1.toFixed(0)}</p>
-                    <p className="text-sm text-blue-600 mt-1">%</p>
-                  </div>
-                  <div className="p-3 bg-blue-50 rounded-full">
-                    <svg className="w-6 h-6 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11H5m14-7H5m14 14H5m14-7H5" />
-                      <circle cx="12" cy="12" r="3" />
-                    </svg>
-                  </div>
-                </div>
-              </div>
-              
-              {/* Ultrasonic 2 Sensor */}
-              <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 h-full">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="text-sm font-medium text-gray-600">Water Level</p>
-                    <p className="text-2xl font-bold text-gray-900">{sensorData.ultrasonic2.toFixed(0)}</p>
-                    <p className="text-sm text-green-600 mt-1">%</p>
-                  </div>
-                  <div className="p-3 bg-green-50 rounded-full">
-                    <svg className="w-6 h-6 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11H5m14-7H5m14 14H5m14-7H5" />
-                      <circle cx="12" cy="12" r="3" />
-                    </svg>
-                  </div>
-                </div>
-              </div>
-            </div>
+            
 
             {/* Tank Visualization */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8 items-stretch">
-              <div className="bg-white p-8 rounded-xl shadow-sm border border-gray-100 h-full min-h-[300px]">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6 mb-6 sm:mb-8 items-stretch">
+              <div className="bg-white p-4 sm:p-6 lg:p-8 rounded-xl shadow-sm border border-gray-100 h-full min-h-[280px] sm:min-h-[300px] overflow-hidden">
                 <Tank
                   label="Tangki Nutrisi"
                   value={sensorData.ultrasonic1}
@@ -1438,13 +1463,33 @@ export default function Dashboard() {
             </div>
 
             {/* Relay Control Section */}
-            <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 mb-8">
-              <h3 className="text-xl font-semibold text-gray-900 mb-6">Valve & Pump</h3>
+            <div className="bg-white p-4 sm:p-6 lg:p-8 rounded-xl shadow-sm border border-gray-100 mb-6 sm:mb-8 overflow-hidden">
+              <h3 className="text-lg sm:text-xl font-semibold text-gray-900 mb-4 sm:mb-6">Valve & Pump</h3>
+
+              {/* System Mode - placed above Valve Control */}
+              <div className="mb-6 sm:mb-8">
+                <h4 className="text-base sm:text-lg font-medium text-gray-700 mb-3 sm:mb-4">System Mode</h4>
+                <div className="bg-gray-50 p-4 sm:p-6 rounded-lg">
+                  <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 sm:gap-4">
+                    <button
+                      onClick={() => toggleSystemMode(false)}
+                      disabled={modePending}
+                      className={`px-3 sm:px-4 py-2 rounded-md font-medium transition-colors text-sm sm:text-base ${!modeAuto ? 'bg-blue-600 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'} ${modePending ? 'opacity-60 cursor-not-allowed' : ''}`}
+                    >Manual</button>
+                    <button
+                      onClick={() => toggleSystemMode(true)}
+                      disabled={modePending}
+                      className={`px-4 py-2 rounded-md font-medium transition-colors ${modeAuto ? 'bg-green-600 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'} ${modePending ? 'opacity-60 cursor-not-allowed' : ''}`}
+                    >Auto</button>
+                    <span className={`ml-auto text-sm md:text-base ${modeAuto ? 'text-green-600' : 'text-gray-600'}`}>{modeAuto ? 'AUTO' : 'MANUAL'}</span>
+                  </div>
+                </div>
+              </div>
               
               {/* Valve Controls */}
               <div className="mb-6">
-                <h4 className="text-lg font-medium text-gray-700 mb-4">Valve Control</h4>
-                <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4">
+                <h4 className="text-base sm:text-lg font-medium text-gray-700 mb-3 sm:mb-4">Valve Control</h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3 sm:gap-4">
                   {[
                     { num: 1, label: 'Valve Nutrisi', type: 'nutrisi' },
                     { num: 2, label: 'Air', type: 'air' },
@@ -1453,18 +1498,18 @@ export default function Dashboard() {
                     { num: 5, label: 'Lahan 3', type: 'lahan' }
                   ].map(({ num, label, type }) => {
                     // Allow all valves to be controlled manually regardless of irrigation type
-                    const isDisabled = false;
+                    const isDisabled = modeAuto;
                     
                     return (
-                      <div key={num} className={`p-4 rounded-lg ${isDisabled ? 'bg-gray-100 opacity-50' : 'bg-gray-50'}`}>
-                        <div className="flex items-center justify-between mb-3">
+                      <div key={num} className={`p-3 sm:p-4 rounded-lg min-h-[80px] sm:min-h-[96px] ${isDisabled ? 'bg-gray-100 opacity-50' : 'bg-gray-50 hover:bg-blue-50'} transition-colors overflow-hidden`}>
+                        <div className="flex items-center justify-between mb-3 sm:mb-4">
                           <div className="flex items-center space-x-2">
                             <div className={`p-2 rounded-full ${isDisabled ? 'bg-gray-200' : 'bg-blue-100'}`}>
-                              <svg className={`w-5 h-5 ${isDisabled ? 'text-gray-400' : 'text-blue-600'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <svg className={`w-4 h-4 sm:w-5 sm:h-5 ${isDisabled ? 'text-gray-400' : 'text-blue-600'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 100 4m0-4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 100 4m0-4v2m0-6V4" />
                               </svg>
                             </div>
-                            <span className={`text-sm font-medium ${isDisabled ? 'text-gray-400' : 'text-gray-700'}`}>{label}</span>
+                            <span className={`text-xs sm:text-sm font-medium ${isDisabled ? 'text-gray-400' : 'text-gray-700'}`}>{label}</span>
                           </div>
                           {isDisabled && (
                             <span className="text-xs text-red-500 font-medium">Disabled</span>
@@ -1472,7 +1517,7 @@ export default function Dashboard() {
                         </div>
                         
                         <div className="flex items-center justify-between">
-                          <span className={`text-xs ${isDisabled ? 'text-gray-400' : 'text-gray-500'}`}>
+                          <span className={`text-xs md:text-sm ${isDisabled ? 'text-gray-400' : 'text-gray-600'}`}>
                             {relayStates[`valve${num}` as keyof typeof relayStates] ? 'ON' : 'OFF'}
                           </span>
                           <button
@@ -1493,7 +1538,8 @@ export default function Dashboard() {
                                   : 'translate-x-1'
                               }`}
                             />
-                          </button>
+                          </button
+                          >
                         </div>
                       </div>
                     );
@@ -1502,9 +1548,9 @@ export default function Dashboard() {
               </div>
 
               {/* Pump Control */}
-              <div>
+              <div className="mt-2">
                 <h4 className="text-lg font-medium text-gray-700 mb-4">Pump Control</h4>
-                <div className="bg-gray-50 p-6 rounded-lg max-w-md">
+                <div className="bg-gray-50 p-6 rounded-lg md:p-7">
                   <div className="flex items-center justify-between mb-4">
                     <div className="flex items-center space-x-3">
                       <div className="p-3 bg-green-100 rounded-full">
@@ -1518,39 +1564,26 @@ export default function Dashboard() {
                       </div>
                     </div>
                   </div>
-                  
+
                   <div className="flex items-center justify-between">
                     <div className="flex flex-col">
-                      <span className={`text-sm font-medium ${relayStates.pump ? 'text-green-600' : 'text-gray-500'}`}>
-                        Status: {relayStates.pump ? 'RUNNING' : 'STOPPED'}
-                      </span>
-                      <span className="text-xs text-gray-400">
-                        {relayStates.pump ? 'Pump is active' : 'Pump is inactive'}
-                      </span>
+                      <span className={`text-sm md:text-base font-medium ${relayStates.pump ? 'text-green-600' : 'text-gray-500'}`}>Status: {relayStates.pump ? 'RUNNING' : 'STOPPED'}</span>
+                      <span className="text-xs text-gray-400">{relayStates.pump ? 'Pump is active' : 'Pump is inactive'}</span>
                     </div>
                     <button
                       onClick={() => toggleRelay('pump')}
-                      className={`relative inline-flex h-8 w-14 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 ${
-                        relayStates.pump ? 'bg-green-600' : 'bg-gray-300'
-                      }`}
+                      disabled={modeAuto}
+                      className={`relative inline-flex h-8 w-14 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 ${relayStates.pump ? 'bg-green-600' : 'bg-gray-300'} ${modeAuto ? 'opacity-60 cursor-not-allowed' : ''}`}
                     >
-                      <span
-                        className={`inline-block h-6 w-6 transform rounded-full bg-white transition-transform ${
-                          relayStates.pump ? 'translate-x-7' : 'translate-x-1'
-                        }`}
-                      />
+                      <span className={`inline-block h-6 w-6 transform rounded-full bg-white transition-transform ${relayStates.pump ? 'translate-x-7' : 'translate-x-1'}`} />
                     </button>
                   </div>
-                  
+
                   {/* VFD Frequency Control */}
-                  <div className="mt-4 pt-4 border-t border-gray-100">
+                  <div className="mt-6 pt-4 border-t border-gray-100">
                     <div className="flex items-center justify-between mb-3">
-                      <label className="text-sm font-medium text-gray-700">
-                        VFD Frequency
-                      </label>
-                      <span className="text-sm font-semibold text-blue-600">
-                        {pumpFrequency} Hz
-                      </span>
+                      <label className="text-sm font-medium text-gray-700">VFD Frequency</label>
+                      <span className="text-sm md:text-base font-semibold text-blue-600">{pumpFrequency} Hz</span>
                     </div>
                     <div className="flex items-center space-x-3">
                       <span className="text-xs text-gray-500">0</span>
@@ -1564,43 +1597,14 @@ export default function Dashboard() {
                           onChange={(e) => setPumpFrequency(Number(e.target.value))}
                           className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-50"
                           disabled={!relayStates.pump}
-                          style={{
-                            WebkitAppearance: 'none',
-                            background: `linear-gradient(to right, #3B82F6 0%, #3B82F6 ${(pumpFrequency / 60) * 100}%, #E5E7EB ${(pumpFrequency / 60) * 100}%, #E5E7EB 100%)`
-                          }}
+                          style={{ WebkitAppearance: 'none', background: `linear-gradient(to right, #3B82F6 0%, #3B82F6 ${(pumpFrequency / 60) * 100}%, #E5E7EB ${(pumpFrequency / 60) * 100}%, #E5E7EB 100%)` }}
                         />
                         <style>{`
-                          input[type="range"]::-webkit-slider-thumb {
-                            appearance: none;
-                            width: 20px;
-                            height: 20px;
-                            border-radius: 50%;
-                            background: #3B82F6;
-                            cursor: pointer;
-                            border: 2px solid #ffffff;
-                            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
-                          }
-                          input[type="range"]::-moz-range-thumb {
-                            width: 20px;
-                            height: 20px;
-                            border-radius: 50%;
-                            background: #3B82F6;
-                            cursor: pointer;
-                            border: 2px solid #ffffff;
-                            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
-                          }
-                          input[type="range"]:disabled {
-                            opacity: 0.5;
-                            cursor: not-allowed;
-                          }
-                          input[type="range"]:disabled::-webkit-slider-thumb {
-                            cursor: not-allowed;
-                            background: #9CA3AF;
-                          }
-                          input[type="range"]:disabled::-moz-range-thumb {
-                            cursor: not-allowed;
-                            background: #9CA3AF;
-                          }
+                          input[type="range"]::-webkit-slider-thumb { appearance: none; width: 20px; height: 20px; border-radius: 50%; background: #3B82F6; cursor: pointer; border: 2px solid #ffffff; box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2); }
+                          input[type="range"]::-moz-range-thumb { width: 20px; height: 20px; border-radius: 50%; background: #3B82F6; cursor: pointer; border: 2px solid #ffffff; box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2); }
+                          input[type="range"]:disabled { opacity: 0.5; cursor: not-allowed; }
+                          input[type="range"]:disabled::-webkit-slider-thumb { cursor: not-allowed; background: #9CA3AF; }
+                          input[type="range"]:disabled::-moz-range-thumb { cursor: not-allowed; background: #9CA3AF; }
                         `}</style>
                       </div>
                       <span className="text-xs text-gray-500">60</span>
@@ -1631,17 +1635,23 @@ export default function Dashboard() {
                 <h2 className="text-2xl font-bold text-gray-900 mb-2">Manajemen Fertigasi</h2>
                 <p className="text-gray-600 mb-4">Kelola jadwal penyiraman dan fase tanam untuk setiap lahan fertigasi.</p>
                 
-                {/* Send All Button */}
-                <div className="mt-6">
+                {/* Save Configuration */}
+                <div className="mt-6 flex items-center justify-center gap-3">
                   <button
                     onClick={sendAllLandsConfigToESP32}
-                    className="bg-green-600 text-white px-6 py-3 rounded-lg hover:bg-green-700 transition-colors font-medium text-sm inline-flex items-center space-x-2"
+                    disabled={scheduleSendPending}
+                    className={`px-6 py-3 rounded-lg font-medium text-sm inline-flex items-center space-x-2 ${scheduleSendPending ? 'bg-gray-300 text-gray-600 cursor-not-allowed' : 'bg-green-600 text-white hover:bg-green-700'}`}
                   >
                     <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
                     </svg>
-                    <span>Save Konfigurasi</span>
+                    <span>{scheduleSendPending ? 'Mengirim...' : 'Save Konfigurasi'}</span>
                   </button>
+                  {scheduleSendMessage && (
+                    <div className={`px-3 py-2 rounded text-sm ${scheduleSendPending ? 'bg-yellow-100 text-yellow-800' : 'bg-green-100 text-green-800'}`}>
+                      {scheduleSendMessage}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -1653,10 +1663,13 @@ export default function Dashboard() {
                   <div key={land.id} className="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
                     <div className="flex items-center justify-between mb-6">
                       <h3 className="text-xl font-semibold text-gray-900">{land.name}</h3>
-                      <div className={`p-3 rounded-full ${land.is_active ? 'bg-green-100' : 'bg-gray-100'}`}>
-                        <svg className={`w-6 h-6 ${land.is_active ? 'text-green-600' : 'text-gray-400'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 3v1m0 0l4 4M7 7l4-4M5.99 5.99l-1.06 1.06m1.06 8.49l-1.06 1.06M12 21v-1m0 0l4-4m-4 4l-4-4m8.49-1.99l1.06-1.06m-1.06-8.49l1.06-1.06M3 12h1m0 0l4 4M3 12l4-4m8 8h1m0 0l-4 4m4-4l-4-4" />
-                        </svg>
+                      <div className="flex items-center gap-3">
+                        <div className={`p-3 rounded-full ${land.is_active ? 'bg-green-100' : 'bg-gray-100'}`}>
+                          <svg className={`w-6 h-6 ${land.is_active ? 'text-green-600' : 'text-gray-400'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 3v1m0 0l4 4M7 7l4-4M5.99 5.99l-1.06 1.06m1.06 8.49l-1.06 1.06M12 21v-1m0 0l4-4m-4 4l-4-4m8.49-1.99l1.06-1.06m-1.06-8.49l1.06-1.06M3 12h1m0 0l4 4M3 12l4-4m8 8h1m0 0l-4 4m4-4l-4-4" />
+                          </svg>
+                        </div>
+                        
                       </div>
                     </div>
 
@@ -1670,7 +1683,7 @@ export default function Dashboard() {
                         onChange={(e) => updateLandPhase(land.id, e.target.value)}
                         className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent text-base"
                       >
-                        <option value="">Pilih Fase Tanam</option>
+                        <option value="">Tidak Ada Jadwal (default)</option>
                         {plantingPhases.map((phase) => (
                           <option key={phase.id} value={phase.id}>
                             {phase.nama_fase_tanam}
@@ -1711,24 +1724,28 @@ export default function Dashboard() {
                               {/* Irrigation Schedules for this Phase */}
                               <div className="mt-4 pt-4 border-t border-blue-200">
                                 <p className="text-blue-600 font-medium mb-3">Jadwal Penyiraman</p>
-                                {fertigationPhaseSchedules[land.current_phase_id] && fertigationPhaseSchedules[land.current_phase_id].length > 0 ? (
-                                  <div className="space-y-2">
-                                    {fertigationPhaseSchedules[land.current_phase_id].map((schedule, index) => (
-                                      <div key={schedule.id || index} className="flex items-center justify-between bg-white p-2 rounded border">
-                                        <div className="flex items-center space-x-3">
-                                          <div className={`w-3 h-3 rounded-full ${schedule.is_active ? 'bg-green-500' : 'bg-gray-400'}`}></div>
-                                          <span className="text-blue-800 font-medium">{schedule.time}</span>
-                                        </div>
-                                        <span className={`text-xs px-2 py-1 rounded ${
-                                          schedule.is_active ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-600'
-                                        }`}>
-                                          {schedule.is_active ? 'Aktif' : 'Nonaktif'}
-                                        </span>
-                                      </div>
-                                    ))}
-                                  </div>
+                                {!land.current_phase_id ? (
+                                  <div className="p-3 bg-yellow-50 rounded border border-yellow-200 text-yellow-800 text-sm">Jadwal kosong untuk lahan ini</div>
                                 ) : (
-                                  <p className="text-blue-500 text-sm italic">Belum ada jadwal penyiraman untuk fase ini</p>
+                                  fertigationPhaseSchedules[land.current_phase_id] && fertigationPhaseSchedules[land.current_phase_id].length > 0 ? (
+                                    <div className="space-y-2">
+                                      {fertigationPhaseSchedules[land.current_phase_id].map((schedule, index) => (
+                                        <div key={schedule.id || index} className="flex items-center justify-between bg-white p-2 rounded border">
+                                          <div className="flex items-center space-x-3">
+                                            <div className={`w-3 h-3 rounded-full ${schedule.is_active ? 'bg-green-500' : 'bg-gray-400'}`}></div>
+                                            <span className="text-blue-800 font-medium">{schedule.time}</span>
+                                          </div>
+                                          <span className={`text-xs px-2 py-1 rounded ${
+                                            schedule.is_active ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-600'
+                                          }`}>
+                                            {schedule.is_active ? 'Aktif' : 'Nonaktif'}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    <p className="text-blue-500 text-sm italic">Belum ada jadwal penyiraman untuk fase ini</p>
+                                  )
                                 )}
                               </div>
                             </div>
@@ -1757,28 +1774,28 @@ export default function Dashboard() {
 
         {/* Settings Content - Page 3 */}
         {activeMenu === 'settings' && (
-          <div className="space-y-6">
+          <div className="space-y-4 sm:space-y-6">
             {/* Header */}
-            <div className="bg-white p-8 rounded-xl shadow-sm border border-gray-100">
+            <div className="bg-white p-4 sm:p-6 lg:p-8 rounded-xl shadow-sm border border-gray-100">
               <div className="text-center">
-                <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-4">
-                  <svg className="w-8 h-8 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 100 4m0-4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 100 4m0-4v2m0-6V4" />
+                <div className="w-12 h-12 sm:w-16 sm:h-16 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-3 sm:mb-4">
+                  <svg className="w-6 h-6 sm:w-8 sm:h-8 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6V4m0 2a2 2 0 100 4m0-4a 2 2 0 110 4m-6 8a2 2 0 100-4m0 4a 2 2 0 100 4m0-4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 100 4m0-4v2m0-6V4" />
                   </svg>
                 </div>
-                <h2 className="text-2xl font-bold text-gray-900 mb-2">Pengaturan Fase Tanam</h2>
-                <p className="text-gray-600 mb-6">Kelola fase tanam dengan kebutuhan air dan target EC untuk sistem Fertigasi.</p>
+                <h2 className="text-xl sm:text-2xl font-bold text-gray-900 mb-1 sm:mb-2">Pengaturan Fase Tanam</h2>
+                <p className="text-sm sm:text-base text-gray-600 mb-4 sm:mb-6">Kelola fase tanam dengan kebutuhan air dan target EC untuk sistem Fertigasi.</p>
               </div>
             </div>
 
             {/* Form untuk menambah/edit fase tanam */}
-            <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
+            <div className="bg-white p-4 sm:p-6 rounded-xl shadow-sm border border-gray-100">
               <h3 className="text-lg font-semibold text-gray-900 mb-4">
                 {editingPhase ? 'Edit Fase Tanam' : 'Tambah Fase Tanam Baru'}
               </h3>
               
               {phaseMessage && (
-                <div className={`p-4 rounded-lg mb-4 ${
+                <div className={`p-3 sm:p-4 rounded-lg mb-4 text-sm sm:text-base ${
                   phaseMessage.includes('Error') 
                     ? 'bg-red-50 text-red-700 border border-red-200' 
                     : 'bg-green-50 text-green-700 border border-green-200'
@@ -1788,7 +1805,7 @@ export default function Dashboard() {
               )}
 
               <form onSubmit={handlePhaseSubmit} className="space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">
                       Nama Fase Tanam
@@ -1796,7 +1813,7 @@ export default function Dashboard() {
                     <input
                       type="text"
                       required
-                      className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
+                      className="w-full p-2 sm:p-3 text-sm sm:text-base border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
                       placeholder="Contoh: Fase Vegetatif"
                       value={phaseForm.nama_fase_tanam}
                       onChange={(e) => setPhaseForm(prev => ({ ...prev, nama_fase_tanam: e.target.value }))}
@@ -1809,7 +1826,7 @@ export default function Dashboard() {
                     </label>
                     <select
                       required
-                      className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
+                      className="w-full p-2 sm:p-3 text-sm sm:text-base border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
                       value={phaseForm.jenis_irigasi}
                       onChange={(e) => setPhaseForm(prev => ({ ...prev, jenis_irigasi: e.target.value as 'air' | 'air_nutrisi' }))}
                     >
@@ -1828,7 +1845,7 @@ export default function Dashboard() {
                         step="0.1"
                         min="0"
                         required
-                        className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
+                        className="w-full p-2 sm:p-3 text-sm sm:text-base border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
                         placeholder="Contoh: 2.5"
                         value={phaseForm.kebutuhan_air}
                         onChange={(e) => setPhaseForm(prev => ({ ...prev, kebutuhan_air: e.target.value }))}
@@ -1846,7 +1863,7 @@ export default function Dashboard() {
                         step="0.1"
                         min="0"
                         required
-                        className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
+                        className="w-full p-2 sm:p-3 text-sm sm:text-base border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
                         placeholder="Contoh: 1.2"
                         value={phaseForm.target_ec}
                         onChange={(e) => setPhaseForm(prev => ({ ...prev, target_ec: e.target.value }))}
@@ -1855,11 +1872,11 @@ export default function Dashboard() {
                   )}
                 </div>
                 
-                <div className="flex gap-3">
+                <div className="flex flex-col sm:flex-row gap-2 sm:gap-3">
                   <button
                     type="submit"
                     disabled={isPhaseLoading}
-                    className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="bg-blue-600 text-white px-3 sm:px-4 py-2 rounded-lg hover:bg-blue-700 transition-colors font-medium text-sm sm:text-base disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {isPhaseLoading ? 'Menyimpan...' : (editingPhase ? 'Update Fase' : 'Tambah Fase')}
                   </button>
@@ -1868,7 +1885,7 @@ export default function Dashboard() {
                     <button
                       type="button"
                       onClick={handleCancelEdit}
-                      className="bg-gray-500 text-white px-4 py-2 rounded-lg hover:bg-gray-600 transition-colors font-medium"
+                      className="bg-gray-500 text-white px-3 sm:px-4 py-2 rounded-lg hover:bg-gray-600 transition-colors font-medium text-sm sm:text-base"
                     >
                       Batal
                     </button>
@@ -1878,39 +1895,39 @@ export default function Dashboard() {
             </div>
 
             {/* Tabel fase tanam */}
-            <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
+            <div className="bg-white p-4 sm:p-6 rounded-xl shadow-sm border border-gray-100 overflow-hidden">
               <h3 className="text-lg font-semibold text-gray-900 mb-4">Daftar Fase Tanam</h3>
               
               {plantingPhases.length === 0 ? (
-                <div className="text-center py-8">
-                  <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-4">
-                    <svg className="w-8 h-8 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <div className="text-center py-6 sm:py-8">
+                  <div className="w-12 h-12 sm:w-16 sm:h-16 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-3 sm:mb-4">
+                    <svg className="w-6 h-6 sm:w-8 sm:h-8 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 100 4m0-4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 100 4m0-4v2m0-6V4" />
                     </svg>
                   </div>
-                  <p className="text-gray-500">Belum ada fase tanam yang ditambahkan.</p>
-                  <p className="text-sm text-gray-400 mt-1">Gunakan form di atas untuk menambah fase tanam baru.</p>
+                  <p className="text-gray-500 text-sm sm:text-base">Belum ada fase tanam yang ditambahkan.</p>
+                  <p className="text-xs sm:text-sm text-gray-400 mt-1">Gunakan form di atas untuk menambah fase tanam baru.</p>
                 </div>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full">
+                <div className="overflow-x-auto -mx-4 sm:mx-0">
+                  <table className="min-w-full">
                     <thead>
                       <tr className="border-b border-gray-200">
-                        <th className="text-left py-3 px-4 font-semibold text-gray-700">Nama Fase</th>
-                        <th className="text-left py-3 px-4 font-semibold text-gray-700">Kebutuhan Air</th>
-                        <th className="text-left py-3 px-4 font-semibold text-gray-700">Target EC</th>
-                        <th className="text-left py-3 px-4 font-semibold text-gray-700">Jenis Irigasi</th>
-                        <th className="text-left py-3 px-4 font-semibold text-gray-700">Tanggal Dibuat</th>
-                        <th className="text-center py-3 px-4 font-semibold text-gray-700">Aksi</th>
+                        <th className="text-left py-2 sm:py-3 px-3 sm:px-4 font-semibold text-gray-700 text-sm sm:text-base">Nama Fase</th>
+                        <th className="text-left py-2 sm:py-3 px-3 sm:px-4 font-semibold text-gray-700 text-sm sm:text-base">Kebutuhan Air</th>
+                        <th className="text-left py-2 sm:py-3 px-3 sm:px-4 font-semibold text-gray-700 text-sm sm:text-base">Target EC</th>
+                        <th className="text-left py-2 sm:py-3 px-3 sm:px-4 font-semibold text-gray-700 text-sm sm:text-base">Jenis Irigasi</th>
+                        <th className="text-left py-2 sm:py-3 px-3 sm:px-4 font-semibold text-gray-700 text-sm sm:text-base hidden sm:table-cell">Tanggal Dibuat</th>
+                        <th className="text-center py-2 sm:py-3 px-3 sm:px-4 font-semibold text-gray-700 text-sm sm:text-base">Aksi</th>
                       </tr>
                     </thead>
                     <tbody>
                       {plantingPhases.map((phase) => (
                         <tr key={phase.id} className="border-b border-gray-100 hover:bg-gray-50">
-                          <td className="py-3 px-4 font-medium text-gray-900">{phase.nama_fase_tanam}</td>
-                          <td className="py-3 px-4 text-gray-700">{phase.kebutuhan_air} L/hari</td>
-                          <td className="py-3 px-4 text-gray-700">{phase.target_ec} mS/cm</td>
-                          <td className="py-3 px-4 text-gray-700">
+                          <td className="py-2 sm:py-3 px-3 sm:px-4 font-medium text-gray-900 text-sm sm:text-base">{phase.nama_fase_tanam}</td>
+                          <td className="py-2 sm:py-3 px-3 sm:px-4 text-gray-700 text-sm sm:text-base">{phase.kebutuhan_air} L/hari</td>
+                          <td className="py-2 sm:py-3 px-3 sm:px-4 text-gray-700 text-sm sm:text-base">{phase.target_ec} mS/cm</td>
+                          <td className="py-2 sm:py-3 px-3 sm:px-4 text-gray-700 text-sm sm:text-base">
                             <span className={`px-2 py-1 rounded-full text-xs font-medium ${
                               phase.jenis_irigasi === 'air' ? 'bg-green-100 text-green-800' :
                               'bg-green-100 text-green-800'
@@ -1919,14 +1936,14 @@ export default function Dashboard() {
                                'Air + Nutrisi'}
                             </span>
                           </td>
-                          <td className="py-3 px-4 text-gray-500 text-sm">
+                          <td className="py-2 sm:py-3 px-3 sm:px-4 text-gray-500 text-xs sm:text-sm hidden sm:table-cell">
                             {phase.created_at ? new Date(phase.created_at).toLocaleDateString('id-ID') : '-'}
                           </td>
-                          <td className="py-3 px-4 text-center">
-                            <div className="flex justify-center gap-2">
+                          <td className="py-2 sm:py-3 px-3 sm:px-4 text-center">
+                            <div className="flex flex-col sm:flex-row justify-center gap-1 sm:gap-2">
                               <button
                                 onClick={() => handleEditPhase(phase)}
-                                className="bg-blue-500 text-white px-3 py-1 rounded text-sm hover:bg-blue-600 transition-colors"
+                                className="bg-blue-500 text-white px-2 sm:px-3 py-1 rounded text-xs sm:text-sm hover:bg-blue-600 transition-colors"
                               >
                                 Edit
                               </button>
@@ -1935,13 +1952,13 @@ export default function Dashboard() {
                                   setSelectedPhaseForSchedule(phase.id!);
                                   loadPhaseIrrigationSchedules(phase.id!);
                                 }}
-                                className="bg-green-500 text-white px-3 py-1 rounded text-sm hover:bg-green-600 transition-colors"
+                                className="bg-green-500 text-white px-2 sm:px-3 py-1 rounded text-xs sm:text-sm hover:bg-green-600 transition-colors"
                               >
                                 Jadwal
                               </button>
                               <button
                                 onClick={() => handleDeletePhase(phase.id!)}
-                                className="bg-red-500 text-white px-3 py-1 rounded text-sm hover:bg-red-600 transition-colors"
+                                className="bg-red-500 text-white px-2 sm:px-3 py-1 rounded text-xs sm:text-sm hover:bg-red-600 transition-colors"
                               >
                                 Hapus
                               </button>
@@ -1957,9 +1974,9 @@ export default function Dashboard() {
 
             {/* Jadwal Penyiraman per Fase */}
             {selectedPhaseForSchedule && (
-              <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
-                <div className="flex justify-between items-center mb-4">
-                  <h3 className="text-lg font-semibold text-gray-900">
+              <div className="bg-white p-6 md:p-8 rounded-xl shadow-sm border border-gray-100">
+                <div className="flex justify-between items-center flex-wrap gap-3 mb-4">
+                  <h3 className="text-lg md:text-xl font-semibold text-gray-900">
                     Jadwal Penyiraman - {plantingPhases.find(p => p.id === selectedPhaseForSchedule)?.nama_fase_tanam}
                   </h3>
                   <button
@@ -1976,22 +1993,22 @@ export default function Dashboard() {
                 </div>
 
                 {/* Form tambah jadwal */}
-                <div className="mb-6 p-4 bg-gray-50 rounded-lg">
+                <div className="mb-6 p-4 md:p-6 bg-gray-50 rounded-lg">
                   <h4 className="text-md font-medium text-gray-900 mb-3">Tambah Jadwal Penyiraman</h4>
-                  <div className="flex gap-3 items-end">
-                    <div className="flex-1">
+                  <div className="flex flex-col sm:flex-row gap-3 sm:gap-4 items-stretch sm:items-end">
+                    <div className="flex-1 min-w-0">
                       <label className="block text-sm font-medium text-gray-700 mb-1">Waktu Penyiraman</label>
                       <input
                         type="time"
-                        className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
+                        className="w-full p-3 md:p-3.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
                         value={phaseScheduleForm.time}
-                        onChange={(e) => setPhaseScheduleForm({ time: e.target.value })}
+                        onChange={(e) => { setPhaseScheduleForm({ time: e.target.value }); setPhaseScheduleError(''); }}
                       />
                     </div>
                     <button
                       onClick={() => addPhaseIrrigationSchedule(selectedPhaseForSchedule)}
-                      disabled={isPhaseScheduleLoading}
-                      className="bg-green-600 text-white px-4 py-3 rounded-lg hover:bg-green-700 transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                      disabled={isPhaseScheduleLoading || !!phaseScheduleError || !phaseScheduleForm.time}
+                      className="w-full sm:w-auto min-w-[140px] bg-green-600 text-white px-4 py-3 rounded-lg hover:bg-green-700 transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {isPhaseScheduleLoading ? 'Menambah...' : 'Tambah'}
                     </button>
@@ -2006,15 +2023,15 @@ export default function Dashboard() {
                       <p className="text-gray-500">Belum ada jadwal penyiraman untuk fase ini.</p>
                     </div>
                   ) : (
-                    <div className="space-y-2">
+                    <div className="space-y-3">
                       {phaseIrrigationSchedules.map((schedule) => (
-                        <div key={schedule.id} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
-                          <div className="flex items-center gap-3">
+                        <div key={schedule.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 md:p-4 bg-gray-50 rounded-lg">
+                          <div className="flex items-center gap-3 md:gap-4 flex-wrap">
                             <input
                               type="time"
                               value={schedule.time}
                               onChange={(e) => updatePhaseIrrigationScheduleField(schedule.id, selectedPhaseForSchedule, 'time', e.target.value)}
-                              className="p-2 border border-gray-300 rounded focus:ring-2 focus:ring-green-500 focus:border-transparent"
+                              className="w-full sm:w-auto p-2.5 md:p-3 border border-gray-300 rounded focus:ring-2 focus:ring-green-500 focus:border-transparent"
                             />
                             <label className="flex items-center gap-2">
                               <input
@@ -2028,7 +2045,7 @@ export default function Dashboard() {
                           </div>
                           <button
                             onClick={() => removePhaseIrrigationSchedule(schedule.id, selectedPhaseForSchedule)}
-                            className="text-red-500 hover:text-red-700 p-1"
+                            className="self-start sm:self-auto text-red-500 hover:text-red-700 p-1"
                           >
                             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
@@ -2046,35 +2063,35 @@ export default function Dashboard() {
 
         {/* Account Content - Page 4 */}
         {activeMenu === 'account' && (
-          <div className="space-y-6">
-            <div className="bg-white p-8 rounded-xl shadow-sm border border-gray-100">
+          <div className="space-y-4 sm:space-y-6">
+            <div className="bg-white p-4 sm:p-6 lg:p-8 rounded-xl shadow-sm border border-gray-100">
               <div className="text-center">
-                <div className="w-16 h-16 bg-blue-100 rounded-full flex items-center justify-center mx-auto mb-4">
-                  <svg className="w-8 h-8 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <div className="w-12 h-12 sm:w-16 sm:h-16 bg-blue-100 rounded-full flex items-center justify-center mx-auto mb-3 sm:mb-4">
+                  <svg className="w-6 h-6 sm:w-8 sm:h-8 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
                   </svg>
                 </div>
-                <h2 className="text-2xl font-bold text-gray-900 mb-2">Informasi Akun</h2>
-                <p className="text-gray-600 mb-6">Kelola informasi akun dan keamanan Anda di sini.</p>
+                <h2 className="text-xl sm:text-2xl font-bold text-gray-900 mb-1 sm:mb-2">Informasi Akun</h2>
+                <p className="text-sm sm:text-base text-gray-600 mb-4 sm:mb-6">Kelola informasi akun dan keamanan Anda di sini.</p>
               </div>
             </div>
             
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
               {/* User Information */}
-              <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
+              <div className="bg-white p-4 sm:p-6 rounded-xl shadow-sm border border-gray-100">
                 <h3 className="text-lg font-semibold text-gray-900 mb-4">Informasi Pengguna</h3>
                 <div className="space-y-4">
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Email</label>
-                    <div className="p-3 bg-gray-50 rounded-lg">
-                      <p className="text-sm text-gray-900">{userProfile.email || 'Tidak tersedia'}</p>
+                    <div className="p-2 sm:p-3 bg-gray-50 rounded-lg">
+                      <p className="text-sm sm:text-base text-gray-900">{userProfile.email || 'Tidak tersedia'}</p>
                     </div>
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Nama Lengkap</label>
                     <input
                       type="text"
-                      className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                      className="w-full p-2 sm:p-3 text-sm sm:text-base border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                       placeholder="Masukkan nama lengkap"
                       value={userProfile.full_name}
                       onChange={(e) => setUserProfile(prev => ({ ...prev, full_name: e.target.value }))}
@@ -2084,14 +2101,14 @@ export default function Dashboard() {
                     <label className="block text-sm font-medium text-gray-700 mb-1">Nomor Telepon</label>
                     <input
                       type="tel"
-                      className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                      className="w-full p-2 sm:p-3 text-sm sm:text-base border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                       placeholder="Masukkan nomor telepon"
                       value={userProfile.phone}
                       onChange={(e) => setUserProfile(prev => ({ ...prev, phone: e.target.value }))}
                     />
                   </div>
                   {updateMessage && (
-                    <div className={`p-3 rounded-lg text-sm ${
+                    <div className={`p-3 rounded-lg text-sm sm:text-base ${
                       updateMessage.includes('Error') || updateMessage.includes('tidak cocok') || updateMessage.includes('minimal')
                         ? 'bg-red-50 text-red-700 border border-red-200'
                         : 'bg-green-50 text-green-700 border border-green-200'
@@ -2102,7 +2119,7 @@ export default function Dashboard() {
                   <button 
                     onClick={handleUpdateProfile}
                     disabled={isUpdating}
-                    className="w-full bg-blue-600 text-white py-3 px-4 rounded-lg hover:bg-blue-700 transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="w-full bg-blue-600 text-white py-2 sm:py-3 px-3 sm:px-4 rounded-lg hover:bg-blue-700 transition-colors font-medium text-sm sm:text-base disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {isUpdating ? 'Menyimpan...' : 'Simpan Perubahan'}
                   </button>
@@ -2110,14 +2127,14 @@ export default function Dashboard() {
               </div>
               
               {/* Password Update */}
-              <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
+              <div className="bg-white p-4 sm:p-6 rounded-xl shadow-sm border border-gray-100">
                 <h3 className="text-lg font-semibold text-gray-900 mb-4">Ubah Password</h3>
                 <div className="space-y-4">
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Password Saat Ini</label>
                     <input
                       type="password"
-                      className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                      className="w-full p-2 sm:p-3 text-sm sm:text-base border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                       placeholder="Masukkan password saat ini"
                       value={passwordForm.currentPassword}
                       onChange={(e) => setPasswordForm(prev => ({ ...prev, currentPassword: e.target.value }))}
@@ -2127,7 +2144,7 @@ export default function Dashboard() {
                     <label className="block text-sm font-medium text-gray-700 mb-1">Password Baru</label>
                     <input
                       type="password"
-                      className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                      className="w-full p-2 sm:p-3 text-sm sm:text-base border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                       placeholder="Masukkan password baru"
                       value={passwordForm.newPassword}
                       onChange={(e) => setPasswordForm(prev => ({ ...prev, newPassword: e.target.value }))}
@@ -2137,7 +2154,7 @@ export default function Dashboard() {
                     <label className="block text-sm font-medium text-gray-700 mb-1">Konfirmasi Password Baru</label>
                     <input
                       type="password"
-                      className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                      className="w-full p-2 sm:p-3 text-sm sm:text-base border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                       placeholder="Konfirmasi password baru"
                       value={passwordForm.confirmPassword}
                       onChange={(e) => setPasswordForm(prev => ({ ...prev, confirmPassword: e.target.value }))}
@@ -2146,7 +2163,7 @@ export default function Dashboard() {
                   <button 
                     onClick={handleUpdatePassword}
                     disabled={isUpdating}
-                    className="w-full bg-red-600 text-white py-3 px-4 rounded-lg hover:bg-red-700 transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="w-full bg-red-600 text-white py-2 sm:py-3 px-3 sm:px-4 rounded-lg hover:bg-red-700 transition-colors font-medium text-sm sm:text-base disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {isUpdating ? 'Mengubah...' : 'Ubah Password'}
                   </button>
@@ -2154,60 +2171,16 @@ export default function Dashboard() {
               </div>
             </div>
             
-            {/* Account Security */}
-            <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
-              <h3 className="text-lg font-semibold text-gray-900 mb-4">Keamanan Akun</h3>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
-                    <div>
-                      <p className="text-sm font-medium text-gray-700">Two-Factor Authentication</p>
-                      <p className="text-xs text-gray-500">Tambahan keamanan untuk akun Anda</p>
-                    </div>
-                    <div className="w-10 h-6 bg-gray-300 rounded-full relative cursor-pointer">
-                      <div className="w-4 h-4 bg-white rounded-full absolute left-1 top-1 transition-transform"></div>
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
-                    <div>
-                      <p className="text-sm font-medium text-gray-700">Email Notifications</p>
-                      <p className="text-xs text-gray-500">Terima notifikasi melalui email</p>
-                    </div>
-                    <div className="w-10 h-6 bg-blue-600 rounded-full relative cursor-pointer">
-                      <div className="w-4 h-4 bg-white rounded-full absolute right-1 top-1 transition-transform"></div>
-                    </div>
-                  </div>
-                </div>
-                
-                <div className="space-y-3">
-                  <div className="p-3 bg-green-50 rounded-lg border border-green-200">
-                    <div className="flex items-center">
-                      <svg className="w-5 h-5 text-green-600 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-                      </svg>
-                      <div>
-                        <p className="text-sm font-medium text-green-800">Akun Terverifikasi</p>
-                        <p className="text-xs text-green-600">Email Anda telah terverifikasi</p>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="p-3 bg-blue-50 rounded-lg border border-blue-200">
-                    <div className="flex items-center">
-                      <svg className="w-5 h-5 text-blue-600 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-                      </svg>
-                      <div>
-                        <p className="text-sm font-medium text-blue-800">Login Terakhir</p>
-                        <p className="text-xs text-blue-600">Hari ini, 14:30 WIB</p>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
           </div>
         )}
       </div>
     </div>
   );
 }
+
+  const normalizeTime = (t: string) => {
+    const parts = String(t).split(':');
+    const hh = (parts[0] || '00').padStart(2, '0');
+    const mm = (parts[1] || '00').padStart(2, '0');
+    return `${hh}:${mm}`;
+  };

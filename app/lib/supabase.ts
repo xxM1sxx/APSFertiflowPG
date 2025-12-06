@@ -157,7 +157,7 @@ export async function deletePlantingPhase(id: string) {
 export interface FertigationLand {
   id: string;
   name: string;
-  current_phase_id?: string;
+  current_phase_id?: string | null;
   is_active: boolean;
   created_at: string;
   updated_at: string;

@@ -22,6 +22,7 @@ export const mqttTopics = {
   
   // Control topics  
   control: `${TOPIC_PREFIX}/control`,     // Web sends control commands here
+  feedback: `${TOPIC_PREFIX}/control/feedback`,
   
   // System status topics
   system: `${TOPIC_PREFIX}/system`,       // ESP32 publishes system status here
@@ -29,6 +30,7 @@ export const mqttTopics = {
   // Configuration topics
   config: `${TOPIC_PREFIX}/config`,       // Configuration messages
   irrigationConfig: `${TOPIC_PREFIX}/irrigation/config`, // Irrigation config
+  irrigationAck: `${TOPIC_PREFIX}/irrigation/ack`, // Irrigation config ACK from ESP32
   
   // Legacy topics (for backward compatibility)
   legacy: {
@@ -191,8 +193,8 @@ export const connectMqtt = async (): Promise<boolean> => {
         // Do not force-close; let mqtt.js handle reconnection continuously
       });
 
-      client.on('message', (topic, message) => {
-        handleMessage(topic, message);
+      client.on('message', (topic, message, packet) => {
+        handleMessage(topic, message, packet);
       });
 
     } catch (error) {
@@ -205,9 +207,13 @@ export const connectMqtt = async (): Promise<boolean> => {
 /**
  * Handle incoming messages
  */
-const handleMessage = (topic: string, message: Buffer): void => {
+const handleMessage = (topic: string, message: Buffer, packet?: any): void => {
   try {
     const messageStr = message.toString();
+    if ((topic === mqttTopics.sensor || topic === mqttTopics.system) && (packet?.retain || packet?.dup)) {
+      console.log(`⚠️ Ignoring ${packet?.retain ? 'retained' : 'duplicate'} message on ${topic}`);
+      return;
+    }
     let parsedMessage: any;
 
     try {

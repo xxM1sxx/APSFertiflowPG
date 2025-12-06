@@ -74,40 +74,42 @@ export default function Register() {
       title="Daftar ke SiLagung" 
       subtitle="Sistem Informasi Smart Farming"
     >
-      <form onSubmit={handleSubmit}>
-        {error && <div className="error-message">{error}</div>}
-        {success && <div className="success-message">{success}</div>}
+      <form onSubmit={handleSubmit} className="space-y-3 sm:space-y-4">
+        {error && <div className="error-message text-sm sm:text-base">{error}</div>}
+        {success && <div className="success-message text-sm sm:text-base">{success}</div>}
         
         <div className="form-group">
-          <label htmlFor="name" className="form-label">Nama Lengkap</label>
+          <label htmlFor="name" className="form-label text-sm sm:text-base">Nama Lengkap</label>
           <input
             id="name"
             type="text"
-            className="form-input"
+            className="form-input text-sm sm:text-base px-3 sm:px-4 py-2 sm:py-3"
             value={name}
             onChange={(e) => setName(e.target.value)}
             required
+            placeholder="Masukkan nama lengkap Anda"
           />
         </div>
         
         <div className="form-group">
-          <label htmlFor="email" className="form-label">Email</label>
+          <label htmlFor="email" className="form-label text-sm sm:text-base">Email</label>
           <input
             id="email"
             type="email"
-            className="form-input"
+            className="form-input text-sm sm:text-base px-3 sm:px-4 py-2 sm:py-3"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             required
+            placeholder="Masukkan email Anda"
           />
         </div>
         
         <div className="form-group">
-          <label htmlFor="phone" className="form-label">Nomor Telepon</label>
+          <label htmlFor="phone" className="form-label text-sm sm:text-base">Nomor Telepon</label>
           <input
             id="phone"
             type="tel"
-            className="form-input"
+            className="form-input text-sm sm:text-base px-3 sm:px-4 py-2 sm:py-3"
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
             required
@@ -116,49 +118,53 @@ export default function Register() {
         </div>
         
         <div className="form-group">
-          <label htmlFor="password" className="form-label">Password</label>
+          <label htmlFor="password" className="form-label text-sm sm:text-base">Password</label>
           <input
             id="password"
             type="password"
-            className="form-input"
+            className="form-input text-sm sm:text-base px-3 sm:px-4 py-2 sm:py-3"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
             minLength={6}
+            placeholder="Minimal 6 karakter"
           />
         </div>
         
         <div className="form-group">
-          <label htmlFor="confirmPassword" className="form-label">Konfirmasi Password</label>
+          <label htmlFor="confirmPassword" className="form-label text-sm sm:text-base">Konfirmasi Password</label>
           <input
             id="confirmPassword"
             type="password"
-            className="form-input"
+            className="form-input text-sm sm:text-base px-3 sm:px-4 py-2 sm:py-3"
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
             required
             minLength={6}
+            placeholder="Ulangi password Anda"
           />
         </div>
         
         <button 
           type="submit" 
-          className="auth-button"
+          className="auth-button text-sm sm:text-base px-4 sm:px-6 py-2 sm:py-3 w-full"
           disabled={loading}
         >
           {loading ? 'Memproses...' : 'Daftar'}
         </button>
       </form>
       
-      <div className="auth-footer">
-        Sudah punya akun?{' '}
-        <button 
-          type="button"
-          onClick={() => navigate('/')}
-          className="auth-link bg-transparent border-none p-0 text-blue-600 hover:text-blue-800 cursor-pointer underline"
-        >
-          Login
-        </button>
+      <div className="auth-footer mt-6 sm:mt-8">
+        <p className="text-sm sm:text-base">
+          Sudah punya akun?{' '}
+          <button 
+            type="button"
+            onClick={() => navigate('/')}
+            className="auth-link text-sm sm:text-base font-medium"
+          >
+            Login
+          </button>
+        </p>
       </div>
     </AuthLayout>
   );
