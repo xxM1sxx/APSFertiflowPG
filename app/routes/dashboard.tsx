@@ -53,6 +53,9 @@ export default function Dashboard() {
 
   // VFD frequency state for pump control
   const [pumpFrequency, setPumpFrequency] = useState(50); // Default 50 Hz
+  const [pumpFrequencyPending, setPumpFrequencyPending] = useState(false);
+  const [pumpFrequencyTarget, setPumpFrequencyTarget] = useState<number | null>(null);
+  const [pumpFrequencyDirty, setPumpFrequencyDirty] = useState(false);
   
   // Sensor data state
   const [sensorData, setSensorData] = useState({
@@ -271,6 +274,25 @@ export default function Dashboard() {
         setModeAuto(auto);
         setModePending(false);
       }
+
+      const maybeFreq =
+        relayData?.vfdHz ??
+        relayData?.vfdFrequencyHz ??
+        relayData?.vfdFrequency ??
+        relayData?.pumpFrequency ??
+        relayData?.frequency;
+      const parsedFreq = typeof maybeFreq === 'string' ? Number(maybeFreq) : maybeFreq;
+      if (typeof parsedFreq === 'number' && Number.isFinite(parsedFreq)) {
+        const clamped = Math.max(0, Math.min(60, Math.round(parsedFreq)));
+        setPumpFrequency(clamped);
+        const shouldClearPending =
+          pumpFrequencyTarget === null || Math.abs(clamped - pumpFrequencyTarget) <= 1;
+        if (shouldClearPending) {
+          setPumpFrequencyPending(false);
+          setPumpFrequencyTarget(null);
+        }
+        setPumpFrequencyDirty(false);
+      }
       
       // Save to database
       const { error } = await upsertRelayStatus(relayStatus);
@@ -458,6 +480,15 @@ export default function Dashboard() {
   }, [navigate]);
 
   useEffect(() => {
+    if (!pumpFrequencyDirty) return;
+    const t = setTimeout(() => {
+      publish(mqttTopics.control, { vfdHz: pumpFrequency });
+      setPumpFrequencyDirty(false);
+    }, 250);
+    return () => clearTimeout(t);
+  }, [pumpFrequency, pumpFrequencyDirty]);
+
+  useEffect(() => {
     const id = setInterval(() => {
       const pressure = Math.round(Math.random() * 100) / 10; // 0..10
       const flow = Math.round(Math.random() * 1000) / 10; // 0..100
@@ -472,6 +503,14 @@ export default function Dashboard() {
     }, 1500);
     return () => clearInterval(id);
   }, []);
+
+  const requestPumpFrequency = (value: number) => {
+    const v = Math.max(0, Math.min(60, Math.round(value)));
+    setPumpFrequency(v);
+    setPumpFrequencyTarget(v);
+    setPumpFrequencyPending(true);
+    setPumpFrequencyDirty(true);
+  };
 
   useEffect(() => {
     if (phaseScheduleError) {
@@ -1583,7 +1622,7 @@ export default function Dashboard() {
                   <div className="mt-6 pt-4 border-t border-gray-100">
                     <div className="flex items-center justify-between mb-3">
                       <label className="text-sm font-medium text-gray-700">VFD Frequency</label>
-                      <span className="text-sm md:text-base font-semibold text-blue-600">{pumpFrequency} Hz</span>
+                      <span className="text-sm md:text-base font-semibold text-blue-600">{pumpFrequency}{pumpFrequencyPending ? ' (pending)' : ''} Hz</span>
                     </div>
                     <div className="flex items-center space-x-3">
                       <span className="text-xs text-gray-500">0</span>
@@ -1594,9 +1633,9 @@ export default function Dashboard() {
                           max="60"
                           step="1"
                           value={pumpFrequency}
-                          onChange={(e) => setPumpFrequency(Number(e.target.value))}
+                          onChange={(e) => requestPumpFrequency(Number(e.target.value))}
                           className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-50"
-                          disabled={!relayStates.pump}
+                          disabled={modeAuto}
                           style={{ WebkitAppearance: 'none', background: `linear-gradient(to right, #3B82F6 0%, #3B82F6 ${(pumpFrequency / 60) * 100}%, #E5E7EB ${(pumpFrequency / 60) * 100}%, #E5E7EB 100%)` }}
                         />
                         <style>{`
