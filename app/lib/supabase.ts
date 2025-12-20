@@ -1,7 +1,38 @@
 import { createClient } from '@supabase/supabase-js';
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+declare global {
+  interface Window {
+    __ENV?: Record<string, string | undefined>;
+  }
+}
+
+const runtimeEnv =
+  typeof window !== 'undefined' && window.__ENV ? window.__ENV : undefined;
+
+const processEnv = (globalThis as any).process?.env as
+  | Record<string, string | undefined>
+  | undefined;
+
+const supabaseUrlRaw =
+  runtimeEnv?.VITE_SUPABASE_URL ||
+  runtimeEnv?.SUPABASE_URL ||
+  runtimeEnv?.NEXT_PUBLIC_SUPABASE_URL ||
+  import.meta.env.VITE_SUPABASE_URL ||
+  processEnv?.VITE_SUPABASE_URL ||
+  processEnv?.SUPABASE_URL ||
+  processEnv?.NEXT_PUBLIC_SUPABASE_URL;
+
+const supabaseAnonKeyRaw =
+  runtimeEnv?.VITE_SUPABASE_ANON_KEY ||
+  runtimeEnv?.SUPABASE_ANON_KEY ||
+  runtimeEnv?.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+  import.meta.env.VITE_SUPABASE_ANON_KEY ||
+  processEnv?.VITE_SUPABASE_ANON_KEY ||
+  processEnv?.SUPABASE_ANON_KEY ||
+  processEnv?.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+const supabaseUrl = supabaseUrlRaw?.trim();
+const supabaseAnonKey = supabaseAnonKeyRaw?.trim();
 
 if (!supabaseUrl || !supabaseAnonKey) {
   throw new Error('Missing Supabase environment variables');
@@ -9,18 +40,42 @@ if (!supabaseUrl || !supabaseAnonKey) {
 
 export const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
+function generateMqttId() {
+  const cryptoObj = (globalThis as any).crypto as
+    | { randomUUID?: () => string; getRandomValues?: (arr: Uint8Array) => Uint8Array }
+    | undefined;
+
+  if (cryptoObj?.randomUUID) {
+    return cryptoObj.randomUUID();
+  }
+
+  const bytes = new Uint8Array(16);
+  if (cryptoObj?.getRandomValues) {
+    cryptoObj.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 export async function signUp(email: string, password: string, metadata?: { name?: string; phone?: string }) {
   const { data, error } = await supabase.auth.signUp({
     email,
     password,
-    phone: metadata?.phone, // Set phone directly for auth.users.phone field
     options: {
       data: {
         full_name: metadata?.name,
-        phone: metadata?.phone, // Also store in metadata for consistency
+        phone: metadata?.phone,
       }
     }
   });
+  if (!error) {
+    await getUserMqttId();
+  }
   return { data, error };
 }
 
@@ -80,6 +135,9 @@ export async function signIn(email: string, password: string) {
     email,
     password,
   });
+  if (!error) {
+    await getUserMqttId();
+  }
   return { data, error };
 }
 
@@ -286,21 +344,24 @@ export async function getUserMqttId(): Promise<{ data: string | null; error: any
       return { data: existingMqttId.mqtt_id, error: null };
     }
 
-    // Generate new MQTT ID using database function
-    const { data: newMqttId, error: generateError } = await supabase
-      .rpc('generate_unique_mqtt_id');
-
-    if (generateError) {
-      return { data: null, error: generateError };
+    let mqttId: string | null = null;
+    const { data: rpcMqttId, error: generateError } = await supabase.rpc('generate_unique_mqtt_id');
+    if (!generateError && rpcMqttId) {
+      mqttId = rpcMqttId;
+    } else {
+      mqttId = generateMqttId();
     }
 
-    // Insert new MQTT ID for user
     const { data: insertedData, error: insertError } = await supabase
       .from('user_mqtt_ids')
-      .insert({
-        user_id: user.id,
-        mqtt_id: newMqttId
-      })
+      .upsert(
+        {
+          user_id: user.id,
+          mqtt_id: mqttId,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id' }
+      )
       .select('mqtt_id')
       .single();
 

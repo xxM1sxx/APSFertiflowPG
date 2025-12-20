@@ -58,12 +58,17 @@ export default function Register() {
         throw error;
       }
 
-      setSuccess('Registrasi berhasil! Silakan cek email Anda untuk verifikasi.');
+      setSuccess('Registrasi berhasil! Silakan login.');
       setTimeout(() => {
         navigate('/');
       }, 2000);
     } catch (err: any) {
-      setError(err.message || 'Registrasi gagal. Silakan coba lagi.');
+      const msg = String(err?.message || '');
+      if (msg.toLowerCase().includes('confirmation email') || msg.toLowerCase().includes('sending confirmation')) {
+        setError('Registrasi gagal karena Supabase masih mencoba kirim email konfirmasi. Aktifkan auto-confirm di Supabase Auth (GOTRUE_MAILER_AUTOCONFIRM=true) lalu restart service auth.');
+      } else {
+        setError(msg || 'Registrasi gagal. Silakan coba lagi.');
+      }
     } finally {
       setLoading(false);
     }

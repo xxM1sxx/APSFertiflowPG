@@ -1662,7 +1662,7 @@ export default function Dashboard() {
                         <input
                           type="range"
                           min="0"
-                          max="60"
+                          max="50"
                           step="1"
                           value={pumpFrequency}
                           onChange={(e) => requestPumpFrequency(Number(e.target.value))}

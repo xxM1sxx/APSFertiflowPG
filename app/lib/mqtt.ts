@@ -65,11 +65,12 @@ const initializeMqttClientId = async (): Promise<string> => {
       return 'web-client-unauthenticated';
     }
     
-    // Use Supabase user ID as MQTT Client ID
-    const userId = session.session.user.id;
-    MQTT_CLIENT_ID = `web-client-${userId}`;
-    console.log('✅ MQTT Client ID set from Supabase user:', MQTT_CLIENT_ID);
-    return userId;
+    const { data: mqttId, error: mqttIdError } = await getUserMqttId();
+    const fallbackId = session.session.user.id;
+    const selectedId = mqttIdError || !mqttId ? fallbackId : mqttId;
+    MQTT_CLIENT_ID = `web-client-${selectedId}`;
+    console.log('✅ MQTT Client ID set:', MQTT_CLIENT_ID);
+    return MQTT_CLIENT_ID;
     
   } catch (error) {
     console.error('❌ Error initializing MQTT Client ID:', error);
