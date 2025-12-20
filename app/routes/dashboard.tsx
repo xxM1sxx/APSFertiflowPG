@@ -62,8 +62,10 @@ export default function Dashboard() {
     waterFlow: 0,      // L/min
     pressure: 0,       // Bar
     ec: 0,             // μs/cm
-    ultrasonic1: 0,    // cm
-    ultrasonic2: 0     // cm
+    nutrisiPercent: 0, // %
+    airPercent: 0,     // %
+    ultrasonic1Cm: 0,  // cm
+    ultrasonic2Cm: 0   // cm
   });
   const [modeAuto, setModeAuto] = useState(false);
   const [modePending, setModePending] = useState(false);
@@ -156,13 +158,39 @@ export default function Dashboard() {
       const data = JSON.parse(cleanMessage);
       console.log('📊 Parsed sensor data:', data);
       console.log('🔍 Data keys:', Object.keys(data));
+
+      const toFiniteNumber = (v: any) => {
+        const n = typeof v === 'string' ? Number(v) : v;
+        return typeof n === 'number' && Number.isFinite(n) ? n : 0;
+      };
+      const clampPercent = (v: any) => Math.max(0, Math.min(100, Math.round(toFiniteNumber(v))));
+      const calcPercentFromCm = (cm: number, emptyCm: number, fullCm: number) =>
+        clampPercent(((emptyCm - cm) * 100) / (emptyCm - fullCm));
+      const NUTRI_TANK_EMPTY_CM = 120;
+      const NUTRI_TANK_FULL_CM = 25;
+      const WATER_TANK_EMPTY_CM = 120;
+      const WATER_TANK_FULL_CM = 25;
+      const ultrasonic1Cm = toFiniteNumber(data.ultrasonic1 ?? data.ultrasonic_1 ?? 0);
+      const ultrasonic2Cm = toFiniteNumber(data.ultrasonic2 ?? data.ultrasonic_2 ?? 0);
+      const nutrisiPercentRaw = data.nutrisiPercent ?? data.nutrisi_percent;
+      const airPercentRaw = data.airPercent ?? data.air_percent;
+      const nutrisiPercent =
+        nutrisiPercentRaw !== undefined && nutrisiPercentRaw !== null
+          ? clampPercent(nutrisiPercentRaw)
+          : calcPercentFromCm(ultrasonic1Cm, NUTRI_TANK_EMPTY_CM, NUTRI_TANK_FULL_CM);
+      const airPercent =
+        airPercentRaw !== undefined && airPercentRaw !== null
+          ? clampPercent(airPercentRaw)
+          : calcPercentFromCm(ultrasonic2Cm, WATER_TANK_EMPTY_CM, WATER_TANK_FULL_CM);
       
       // Log each sensor value individually
       console.log('💧 Water Flow:', data.waterFlow || data.water_flow, 'L/min');
       console.log('🌊 Pressure:', data.pressure, 'Bar');
       console.log('⚡ EC:', data.ec || data.conductivity, 'μs/cm');
-      console.log('📏 Ultrasonic 1:', data.ultrasonic1 || data.ultrasonic_1, 'cm');
-      console.log('📐 Ultrasonic 2:', data.ultrasonic2 || data.ultrasonic_2, 'cm');
+      console.log('📏 Ultrasonic 1:', ultrasonic1Cm, 'cm');
+      console.log('📐 Ultrasonic 2:', ultrasonic2Cm, 'cm');
+      console.log('🧪 Nutrisi Percent:', nutrisiPercent, '%');
+      console.log('💧 Air Percent:', airPercent, '%');
       console.log('🏷️ Device ID:', data.deviceId || data.device_id || 'Not specified');
       
       // Update sensor data state dengan data yang diterima
@@ -170,8 +198,10 @@ export default function Dashboard() {
         waterFlow: data.waterFlow || data.water_flow || 0,
         pressure: data.pressure || 0,
         ec: data.ec || data.conductivity || 0,
-        ultrasonic1: data.ultrasonic1 || data.ultrasonic_1 || 0,
-        ultrasonic2: data.ultrasonic2 || data.ultrasonic_2 || 0
+        nutrisiPercent,
+        airPercent,
+        ultrasonic1Cm,
+        ultrasonic2Cm
       });
 
       // Save sensor data to database
@@ -180,8 +210,8 @@ export default function Dashboard() {
           water_flow: data.waterFlow || data.water_flow || 0,
           pressure: data.pressure || 0,
           ec: data.ec || data.conductivity || 0,
-          ultrasonic1: data.ultrasonic1 || data.ultrasonic_1 || 0,
-          ultrasonic2: data.ultrasonic2 || data.ultrasonic_2 || 0,
+          ultrasonic1: nutrisiPercent,
+          ultrasonic2: airPercent,
           device_id: data.deviceId || 'esp32-default'
         });
         
@@ -217,8 +247,10 @@ export default function Dashboard() {
           waterFlow: data.water_flow || 0,
           pressure: data.pressure || 0,
           ec: data.ec || 0,
-          ultrasonic1: data.ultrasonic1 || 0,
-          ultrasonic2: data.ultrasonic2 || 0
+          nutrisiPercent: data.ultrasonic1 || 0,
+          airPercent: data.ultrasonic2 || 0,
+          ultrasonic1Cm: 0,
+          ultrasonic2Cm: 0
         });
       } else {
         console.log('ℹ️ No sensor data found in database, using default values');
@@ -1480,7 +1512,7 @@ export default function Dashboard() {
               <div className="bg-white p-4 sm:p-6 lg:p-8 rounded-xl shadow-sm border border-gray-100 h-full min-h-[280px] sm:min-h-[300px] overflow-hidden">
                 <Tank
                   label="Tangki Nutrisi"
-                  value={sensorData.ultrasonic1}
+                  value={sensorData.nutrisiPercent}
                   capacity={100}
                   unit="%"
                   color="green"
@@ -1491,7 +1523,7 @@ export default function Dashboard() {
               <div className="bg-white p-8 rounded-xl shadow-sm border border-gray-100 h-full min-h-[300px]">
                 <Tank
                   label="Tangki Air"
-                  value={sensorData.ultrasonic2}
+                  value={sensorData.airPercent}
                   capacity={100}
                   unit="%"
                   color="blue"
