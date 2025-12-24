@@ -315,7 +315,7 @@ export default function Dashboard() {
         relayData?.frequency;
       const parsedFreq = typeof maybeFreq === 'string' ? Number(maybeFreq) : maybeFreq;
       if (typeof parsedFreq === 'number' && Number.isFinite(parsedFreq)) {
-        const clamped = Math.max(0, Math.min(60, Math.round(parsedFreq)));
+        const clamped = Math.max(0, Math.min(50, Math.round(parsedFreq)));
         setPumpFrequency(clamped);
         const shouldClearPending =
           pumpFrequencyTarget === null || Math.abs(clamped - pumpFrequencyTarget) <= 1;
@@ -537,7 +537,7 @@ export default function Dashboard() {
   }, []);
 
   const requestPumpFrequency = (value: number) => {
-    const v = Math.max(0, Math.min(60, Math.round(value)));
+    const v = Math.max(0, Math.min(50, Math.round(value)));
     setPumpFrequency(v);
     setPumpFrequencyTarget(v);
     setPumpFrequencyPending(true);
@@ -1668,7 +1668,7 @@ export default function Dashboard() {
                           onChange={(e) => requestPumpFrequency(Number(e.target.value))}
                           className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-50"
                           disabled={modeAuto}
-                          style={{ WebkitAppearance: 'none', background: `linear-gradient(to right, #3B82F6 0%, #3B82F6 ${(pumpFrequency / 60) * 100}%, #E5E7EB ${(pumpFrequency / 60) * 100}%, #E5E7EB 100%)` }}
+                          style={{ WebkitAppearance: 'none', background: `linear-gradient(to right, #3B82F6 0%, #3B82F6 ${(pumpFrequency / 50) * 100}%, #E5E7EB ${(pumpFrequency / 50) * 100}%, #E5E7EB 100%)` }}
                         />
                         <style>{`
                           input[type="range"]::-webkit-slider-thumb { appearance: none; width: 20px; height: 20px; border-radius: 50%; background: #3B82F6; cursor: pointer; border: 2px solid #ffffff; box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2); }
@@ -1678,7 +1678,7 @@ export default function Dashboard() {
                           input[type="range"]:disabled::-moz-range-thumb { cursor: not-allowed; background: #9CA3AF; }
                         `}</style>
                       </div>
-                      <span className="text-xs text-gray-500">60</span>
+                      <span className="text-xs text-gray-500">50</span>
                     </div>
                     <div className="flex justify-between mt-2">
                       <span className="text-xs text-gray-400">Min</span>
