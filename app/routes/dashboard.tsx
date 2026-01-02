@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Gauge from '../components/Gauge';
 import Tank from '../components/Tank';
 import { useNavigate } from 'react-router';
@@ -28,7 +28,18 @@ export default function Dashboard() {
   });
   const [updateMessage, setUpdateMessage] = useState('');
   const [isUpdating, setIsUpdating] = useState(false);
+  const [isProfileEditing, setIsProfileEditing] = useState(false);
+  const [profileDraft, setProfileDraft] = useState({ full_name: '', phone: '' });
+  const [isPasswordEditing, setIsPasswordEditing] = useState(false);
   const navigate = useNavigate();
+
+  useEffect(() => {
+    if (isProfileEditing) return;
+    setProfileDraft({
+      full_name: userProfile.full_name,
+      phone: userProfile.phone,
+    });
+  }, [isProfileEditing, userProfile.full_name, userProfile.phone]);
 
   // Relay states for controlling valves and pump
   const [relayStates, setRelayStates] = useState({
@@ -56,6 +67,16 @@ export default function Dashboard() {
   const [pumpFrequencyPending, setPumpFrequencyPending] = useState(false);
   const [pumpFrequencyTarget, setPumpFrequencyTarget] = useState<number | null>(null);
   const [pumpFrequencyDirty, setPumpFrequencyDirty] = useState(false);
+  const pumpFrequencyPendingRef = useRef(false);
+  const pumpFrequencyTargetRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    pumpFrequencyPendingRef.current = pumpFrequencyPending;
+  }, [pumpFrequencyPending]);
+
+  useEffect(() => {
+    pumpFrequencyTargetRef.current = pumpFrequencyTarget;
+  }, [pumpFrequencyTarget]);
   
   // Sensor data state
   const [sensorData, setSensorData] = useState({
@@ -316,12 +337,19 @@ export default function Dashboard() {
       const parsedFreq = typeof maybeFreq === 'string' ? Number(maybeFreq) : maybeFreq;
       if (typeof parsedFreq === 'number' && Number.isFinite(parsedFreq)) {
         const clamped = Math.max(0, Math.min(50, Math.round(parsedFreq)));
-        setPumpFrequency(clamped);
-        const shouldClearPending =
-          pumpFrequencyTarget === null || Math.abs(clamped - pumpFrequencyTarget) <= 1;
-        if (shouldClearPending) {
-          setPumpFrequencyPending(false);
-          setPumpFrequencyTarget(null);
+        const pending = pumpFrequencyPendingRef.current;
+        const target = pumpFrequencyTargetRef.current;
+
+        if (pending && target !== null && Math.abs(clamped - target) > 1) {
+          setPumpFrequencyDirty(false);
+        } else {
+          setPumpFrequency(clamped);
+
+          const shouldClearPending = target === null || Math.abs(clamped - target) <= 1;
+          if (shouldClearPending) {
+            setPumpFrequencyPending(false);
+            setPumpFrequencyTarget(null);
+          }
         }
         setPumpFrequencyDirty(false);
       }
@@ -545,6 +573,15 @@ export default function Dashboard() {
   };
 
   useEffect(() => {
+    if (!pumpFrequencyPending || pumpFrequencyTarget === null) return;
+    const t = setTimeout(() => {
+      setPumpFrequencyPending(false);
+      setPumpFrequencyTarget(null);
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [pumpFrequencyPending, pumpFrequencyTarget]);
+
+  useEffect(() => {
     if (phaseScheduleError) {
       const t = setTimeout(() => setPhaseScheduleError(''), 4000);
       return () => clearTimeout(t);
@@ -571,23 +608,33 @@ export default function Dashboard() {
     }
   };
 
-  const handleUpdateProfile = async () => {
+  const handleUpdateProfile = async (profile?: { full_name: string; phone: string }) => {
     setIsUpdating(true);
     setUpdateMessage('');
     
     try {
-      const { error } = await updateUserProfile({
+      const payload = profile ?? {
         full_name: userProfile.full_name,
         phone: userProfile.phone
+      };
+      const { error } = await updateUserProfile({
+        full_name: payload.full_name,
+        phone: payload.phone
       });
       
       if (error) {
         setUpdateMessage(`Error: ${error.message}`);
+        return false;
       } else {
         setUpdateMessage('Profil berhasil diperbarui!');
+        if (profile) {
+          setUserProfile(prev => ({ ...prev, full_name: payload.full_name, phone: payload.phone }));
+        }
+        return true;
       }
     } catch (error) {
       setUpdateMessage('Terjadi kesalahan saat memperbarui profil');
+      return false;
     } finally {
       setIsUpdating(false);
     }
@@ -1124,12 +1171,12 @@ export default function Dashboard() {
   const handleUpdatePassword = async () => {
     if (passwordForm.newPassword !== passwordForm.confirmPassword) {
       setUpdateMessage('Password baru dan konfirmasi password tidak cocok');
-      return;
+      return false;
     }
     
     if (passwordForm.newPassword.length < 6) {
       setUpdateMessage('Password baru harus minimal 6 karakter');
-      return;
+      return false;
     }
 
     setIsUpdating(true);
@@ -1140,6 +1187,7 @@ export default function Dashboard() {
       
       if (error) {
         setUpdateMessage(`Error: ${error.message}`);
+        return false;
       } else {
         setUpdateMessage('Password berhasil diperbarui!');
         setPasswordForm({
@@ -1147,9 +1195,11 @@ export default function Dashboard() {
           newPassword: '',
           confirmPassword: ''
         });
+        return true;
       }
     } catch (error) {
       setUpdateMessage('Terjadi kesalahan saat memperbarui password');
+      return false;
     } finally {
       setIsUpdating(false);
     }
@@ -1331,7 +1381,7 @@ export default function Dashboard() {
           {/* MQTT Status */}
           <div className="mt-4 p-3 bg-gray-50 rounded-lg">
             <div className="flex items-center justify-between mb-2">
-              <span className="text-sm font-medium">MQTT Status:</span>
+              <span className="text-sm font-medium">MQTStatus:</span>
               <span className={`text-xs px-2 py-1 rounded ${mqttConnected ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
                 {mqttConnected ? 'Connected' : 'Disconnected'}
               </span>
@@ -1424,7 +1474,7 @@ export default function Dashboard() {
       <div className={`flex-1 p-4 sm:p-6 md:p-8 ${sidebarOpen ? 'ml-0 md:ml-64' : 'ml-0'}`}>
         
         {/* Header */}
-        <div className="mb-6 md:mb-8 flex items-center gap-3">
+        <div className="mb-1 md:mb-2 flex items-center gap-3">
           <button
             type="button"
             aria-label="Toggle sidebar"
@@ -1443,7 +1493,7 @@ export default function Dashboard() {
             {activeMenu === 'account' && 'Account'}
           </h1>
           </div>
-          <p className="text-gray-600 mt-1 md:mt-2">
+          <p className="text-gray-600 mt-0.5 md:mt-1">
             {activeMenu === 'dashboard' && 'Kontrol langsung sistem fertigasi dan monitoring sensor'}
             {activeMenu === 'analytics' && 'Kelola jadwal penyiraman dan lahan fertigasi'}
             {activeMenu === 'settings' && 'Konfigurasi fase tanam dan parameter fertigasi'}
@@ -1493,10 +1543,10 @@ export default function Dashboard() {
                   label="EC"
                   value={sensorData.ec}
                   min={0}
-                  max={3500}
+                  max={10000}
                   unit="μS/cm"
                   color="purple"
-                  thresholds={{ warning: 2500, danger: 3000 }}
+                  thresholds={{ warning: 9000, danger: 10000 }}
                   majorTicks={6}
                   minorTicks={3}
                   labelDecimals={0}
@@ -1778,7 +1828,11 @@ export default function Dashboard() {
                                 </div>
                                 <div>
                                   <p className="text-blue-600 font-medium">Target EC</p>
-                                  <p className="text-blue-800 text-lg font-semibold">{selectedPhase.target_ec} mS/cm</p>
+                                  <p className="text-blue-800 text-lg font-semibold">
+                                    {selectedPhase.jenis_irigasi === 'air'
+                                      ? '-'
+                                      : `${selectedPhase.target_ec ?? 0} mS/cm`}
+                                  </p>
                                 </div>
                                 <div>
                                   <p className="text-blue-600 font-medium">Jenis Irigasi</p>
@@ -1997,7 +2051,9 @@ export default function Dashboard() {
                         <tr key={phase.id} className="border-b border-gray-100 hover:bg-gray-50">
                           <td className="py-2 sm:py-3 px-3 sm:px-4 font-medium text-gray-900 text-sm sm:text-base">{phase.nama_fase_tanam}</td>
                           <td className="py-2 sm:py-3 px-3 sm:px-4 text-gray-700 text-sm sm:text-base">{phase.kebutuhan_air} L/hari</td>
-                          <td className="py-2 sm:py-3 px-3 sm:px-4 text-gray-700 text-sm sm:text-base">{phase.target_ec} mS/cm</td>
+                          <td className="py-2 sm:py-3 px-3 sm:px-4 text-gray-700 text-sm sm:text-base">
+                            {phase.jenis_irigasi === 'air' ? '-' : `${phase.target_ec ?? 0} mS/cm`}
+                          </td>
                           <td className="py-2 sm:py-3 px-3 sm:px-4 text-gray-700 text-sm sm:text-base">
                             <span className={`px-2 py-1 rounded-full text-xs font-medium ${
                               phase.jenis_irigasi === 'air' ? 'bg-green-100 text-green-800' :
@@ -2069,11 +2125,13 @@ export default function Dashboard() {
                   <div className="flex flex-col sm:flex-row gap-3 sm:gap-4 items-stretch sm:items-end">
                     <div className="flex-1 min-w-0">
                       <label className="block text-sm font-medium text-gray-700 mb-1">Waktu Penyiraman</label>
-                      <input
-                        type="time"
-                        className="w-full p-3 md:p-3.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
+                      <TimeHMInput
                         value={phaseScheduleForm.time}
-                        onChange={(e) => { setPhaseScheduleForm({ time: e.target.value }); setPhaseScheduleError(''); }}
+                        onChange={(v) => {
+                          setPhaseScheduleForm({ time: v });
+                          setPhaseScheduleError('');
+                        }}
+                        className="w-full p-3 md:p-3.5 border border-gray-300 rounded-lg focus-within:ring-2 focus-within:ring-green-500 focus-within:border-transparent bg-white"
                       />
                     </div>
                     <button
@@ -2098,11 +2156,17 @@ export default function Dashboard() {
                       {phaseIrrigationSchedules.map((schedule) => (
                         <div key={schedule.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 md:p-4 bg-gray-50 rounded-lg">
                           <div className="flex items-center gap-3 md:gap-4 flex-wrap">
-                            <input
-                              type="time"
+                            <TimeHMInput
                               value={schedule.time}
-                              onChange={(e) => updatePhaseIrrigationScheduleField(schedule.id, selectedPhaseForSchedule, 'time', e.target.value)}
-                              className="w-full sm:w-auto p-2.5 md:p-3 border border-gray-300 rounded focus:ring-2 focus:ring-green-500 focus:border-transparent"
+                              onChange={(v) =>
+                                updatePhaseIrrigationScheduleField(
+                                  schedule.id,
+                                  selectedPhaseForSchedule,
+                                  'time',
+                                  v
+                                )
+                              }
+                              className="w-full sm:w-auto p-2.5 md:p-3 border border-gray-300 rounded focus-within:ring-2 focus-within:ring-green-500 focus-within:border-transparent bg-white"
                             />
                             <label className="flex items-center gap-2">
                               <input
@@ -2150,7 +2214,35 @@ export default function Dashboard() {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
               {/* User Information */}
               <div className="bg-white p-4 sm:p-6 rounded-xl shadow-sm border border-gray-100">
-                <h3 className="text-lg font-semibold text-gray-900 mb-4">Informasi Pengguna</h3>
+                <div className="flex items-center justify-between gap-3 mb-4">
+                  <h3 className="text-lg font-semibold text-gray-900">Informasi Pengguna</h3>
+                  {!isProfileEditing ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUpdateMessage('');
+                        setProfileDraft({ full_name: userProfile.full_name, phone: userProfile.phone });
+                        setIsProfileEditing(true);
+                      }}
+                      className="text-sm font-medium text-blue-600 hover:text-blue-700"
+                    >
+                      Edit Profil
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUpdateMessage('');
+                        setProfileDraft({ full_name: userProfile.full_name, phone: userProfile.phone });
+                        setIsProfileEditing(false);
+                      }}
+                      className="text-sm font-medium text-gray-600 hover:text-gray-700"
+                      disabled={isUpdating}
+                    >
+                      Batal
+                    </button>
+                  )}
+                </div>
                 <div className="space-y-4">
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Email</label>
@@ -2158,27 +2250,49 @@ export default function Dashboard() {
                       <p className="text-sm sm:text-base text-gray-900">{userProfile.email || 'Tidak tersedia'}</p>
                     </div>
                   </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Nama Lengkap</label>
-                    <input
-                      type="text"
-                      className="w-full p-2 sm:p-3 text-sm sm:text-base border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                      placeholder="Masukkan nama lengkap"
-                      value={userProfile.full_name}
-                      onChange={(e) => setUserProfile(prev => ({ ...prev, full_name: e.target.value }))}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Nomor Telepon</label>
-                    <input
-                      type="tel"
-                      className="w-full p-2 sm:p-3 text-sm sm:text-base border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                      placeholder="Masukkan nomor telepon"
-                      value={userProfile.phone}
-                      onChange={(e) => setUserProfile(prev => ({ ...prev, phone: e.target.value }))}
-                    />
-                  </div>
-                  {updateMessage && (
+                  {!isProfileEditing ? (
+                    <div className="rounded-lg border border-gray-200 overflow-hidden">
+                      <div className="flex items-center justify-between px-3 sm:px-4 py-3">
+                        <span className="text-sm text-gray-600">Nama Lengkap</span>
+                        <span className="text-sm sm:text-base font-medium text-gray-900">
+                          {userProfile.full_name || '-'}
+                        </span>
+                      </div>
+                      <div className="h-px bg-gray-200" />
+                      <div className="flex items-center justify-between px-3 sm:px-4 py-3">
+                        <span className="text-sm text-gray-600">Nomor Telepon</span>
+                        <span className="text-sm sm:text-base font-medium text-gray-900">
+                          {userProfile.phone || '-'}
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">Nama Lengkap</label>
+                        <input
+                          type="text"
+                          className="w-full p-2 sm:p-3 text-sm sm:text-base border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                          placeholder="Masukkan nama lengkap"
+                          value={profileDraft.full_name}
+                          onChange={(e) => setProfileDraft(prev => ({ ...prev, full_name: e.target.value }))}
+                          disabled={isUpdating}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">Nomor Telepon</label>
+                        <input
+                          type="tel"
+                          className="w-full p-2 sm:p-3 text-sm sm:text-base border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                          placeholder="Masukkan nomor telepon"
+                          value={profileDraft.phone}
+                          onChange={(e) => setProfileDraft(prev => ({ ...prev, phone: e.target.value }))}
+                          disabled={isUpdating}
+                        />
+                      </div>
+                    </>
+                  )}
+                  {updateMessage && (isProfileEditing || updateMessage.toLowerCase().includes('profil')) && (
                     <div className={`p-3 rounded-lg text-sm sm:text-base ${
                       updateMessage.includes('Error') || updateMessage.includes('tidak cocok') || updateMessage.includes('minimal')
                         ? 'bg-red-50 text-red-700 border border-red-200'
@@ -2187,57 +2301,119 @@ export default function Dashboard() {
                       {updateMessage}
                     </div>
                   )}
-                  <button 
-                    onClick={handleUpdateProfile}
-                    disabled={isUpdating}
-                    className="w-full bg-blue-600 text-white py-2 sm:py-3 px-3 sm:px-4 rounded-lg hover:bg-blue-700 transition-colors font-medium text-sm sm:text-base disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    {isUpdating ? 'Menyimpan...' : 'Simpan Perubahan'}
-                  </button>
+                  {isProfileEditing && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ok = await handleUpdateProfile(profileDraft);
+                        if (ok) setIsProfileEditing(false);
+                      }}
+                      disabled={isUpdating}
+                      className="w-full bg-blue-600 text-white py-2 sm:py-3 px-3 sm:px-4 rounded-lg hover:bg-blue-700 transition-colors font-medium text-sm sm:text-base disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {isUpdating ? 'Menyimpan...' : 'Simpan Perubahan'}
+                    </button>
+                  )}
                 </div>
               </div>
               
               {/* Password Update */}
               <div className="bg-white p-4 sm:p-6 rounded-xl shadow-sm border border-gray-100">
-                <h3 className="text-lg font-semibold text-gray-900 mb-4">Ubah Password</h3>
+                <div className="flex items-center justify-between gap-3 mb-4">
+                  <h3 className="text-lg font-semibold text-gray-900">Keamanan</h3>
+                  {!isPasswordEditing ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUpdateMessage('');
+                        setIsPasswordEditing(true);
+                      }}
+                      className="text-sm font-medium text-blue-600 hover:text-blue-700"
+                    >
+                      Ubah Password
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUpdateMessage('');
+                        setPasswordForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+                        setIsPasswordEditing(false);
+                      }}
+                      className="text-sm font-medium text-gray-600 hover:text-gray-700"
+                      disabled={isUpdating}
+                    >
+                      Batal
+                    </button>
+                  )}
+                </div>
                 <div className="space-y-4">
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Password Saat Ini</label>
-                    <input
-                      type="password"
-                      className="w-full p-2 sm:p-3 text-sm sm:text-base border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                      placeholder="Masukkan password saat ini"
-                      value={passwordForm.currentPassword}
-                      onChange={(e) => setPasswordForm(prev => ({ ...prev, currentPassword: e.target.value }))}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Password Baru</label>
-                    <input
-                      type="password"
-                      className="w-full p-2 sm:p-3 text-sm sm:text-base border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                      placeholder="Masukkan password baru"
-                      value={passwordForm.newPassword}
-                      onChange={(e) => setPasswordForm(prev => ({ ...prev, newPassword: e.target.value }))}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Konfirmasi Password Baru</label>
-                    <input
-                      type="password"
-                      className="w-full p-2 sm:p-3 text-sm sm:text-base border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                      placeholder="Konfirmasi password baru"
-                      value={passwordForm.confirmPassword}
-                      onChange={(e) => setPasswordForm(prev => ({ ...prev, confirmPassword: e.target.value }))}
-                    />
-                  </div>
-                  <button 
-                    onClick={handleUpdatePassword}
-                    disabled={isUpdating}
-                    className="w-full bg-red-600 text-white py-2 sm:py-3 px-3 sm:px-4 rounded-lg hover:bg-red-700 transition-colors font-medium text-sm sm:text-base disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    {isUpdating ? 'Mengubah...' : 'Ubah Password'}
-                  </button>
+                  {!isPasswordEditing ? (
+                    <div className="rounded-lg border border-gray-200 overflow-hidden">
+                      <div className="flex items-center justify-between px-3 sm:px-4 py-3">
+                        <span className="text-sm text-gray-600">Password</span>
+                        <span className="text-sm sm:text-base font-medium text-gray-900">••••••••</span>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">Password Saat Ini</label>
+                        <input
+                          type="password"
+                          className="w-full p-2 sm:p-3 text-sm sm:text-base border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                          placeholder="Masukkan password saat ini"
+                          value={passwordForm.currentPassword}
+                          onChange={(e) => setPasswordForm(prev => ({ ...prev, currentPassword: e.target.value }))}
+                          disabled={isUpdating}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">Password Baru</label>
+                        <input
+                          type="password"
+                          className="w-full p-2 sm:p-3 text-sm sm:text-base border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                          placeholder="Masukkan password baru"
+                          value={passwordForm.newPassword}
+                          onChange={(e) => setPasswordForm(prev => ({ ...prev, newPassword: e.target.value }))}
+                          disabled={isUpdating}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">Konfirmasi Password Baru</label>
+                        <input
+                          type="password"
+                          className="w-full p-2 sm:p-3 text-sm sm:text-base border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                          placeholder="Konfirmasi password baru"
+                          value={passwordForm.confirmPassword}
+                          onChange={(e) => setPasswordForm(prev => ({ ...prev, confirmPassword: e.target.value }))}
+                          disabled={isUpdating}
+                        />
+                      </div>
+                    </>
+                  )}
+                  {updateMessage && (isPasswordEditing || updateMessage.toLowerCase().includes('password')) && (
+                    <div className={`p-3 rounded-lg text-sm sm:text-base ${
+                      updateMessage.includes('Error') || updateMessage.includes('tidak cocok') || updateMessage.includes('minimal')
+                        ? 'bg-red-50 text-red-700 border border-red-200'
+                        : 'bg-green-50 text-green-700 border border-green-200'
+                    }`}>
+                      {updateMessage}
+                    </div>
+                  )}
+                  {isPasswordEditing && (
+                    <button 
+                      type="button"
+                      onClick={async () => {
+                        const ok = await handleUpdatePassword();
+                        if (ok) setIsPasswordEditing(false);
+                      }}
+                      disabled={isUpdating}
+                      className="w-full bg-red-600 text-white py-2 sm:py-3 px-3 sm:px-4 rounded-lg hover:bg-red-700 transition-colors font-medium text-sm sm:text-base disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {isUpdating ? 'Mengubah...' : 'Simpan Password'}
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -2255,3 +2431,86 @@ export default function Dashboard() {
     const mm = (parts[1] || '00').padStart(2, '0');
     return `${hh}:${mm}`;
   };
+
+type TimeHMInputProps = {
+  value: string;
+  onChange: (value: string) => void;
+  disabled?: boolean;
+  className?: string;
+};
+
+function TimeHMInput({ value, onChange, disabled, className }: TimeHMInputProps) {
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [hh, setHh] = useState('');
+  const [mm, setMm] = useState('');
+
+  useEffect(() => {
+    const [hRaw, mRaw] = String(value || '').split(':');
+    setHh((hRaw || '00').replace(/\D/g, '').slice(0, 2).padStart(2, '0'));
+    setMm((mRaw || '00').replace(/\D/g, '').slice(0, 2).padStart(2, '0'));
+  }, [value]);
+
+  const clampInt = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const sanitize2 = (raw: string) => raw.replace(/\D/g, '').slice(0, 2);
+
+  const commit = (hStr: string, mStr: string) => {
+    const hNum = clampInt(Number(hStr || '0'), 0, 23);
+    const mNum = clampInt(Number(mStr || '0'), 0, 59);
+    const next = `${pad2(hNum)}:${pad2(mNum)}`;
+    setHh(pad2(hNum));
+    setMm(pad2(mNum));
+    onChange(next);
+  };
+
+  const handleBlur = (e: React.FocusEvent) => {
+    const next = e.relatedTarget as Node | null;
+    if (rootRef.current && next && rootRef.current.contains(next)) return;
+    commit(hh, mm);
+  };
+
+  return (
+    <div
+      ref={rootRef}
+      onBlur={handleBlur}
+      className={`flex items-center ${className || ''}`}
+      aria-label="Time input"
+    >
+      <input
+        type="text"
+        inputMode="numeric"
+        pattern="[0-9]*"
+        maxLength={2}
+        value={hh}
+        disabled={disabled}
+        onChange={(e) => {
+          const nextH = sanitize2(e.target.value);
+          setHh(nextH);
+          if (nextH.length === 2 && mm.length === 2) commit(nextH, mm);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') commit(hh, mm);
+        }}
+        className="w-10 sm:w-12 text-center outline-none bg-transparent"
+      />
+      <span className="px-1 text-gray-500 select-none">:</span>
+      <input
+        type="text"
+        inputMode="numeric"
+        pattern="[0-9]*"
+        maxLength={2}
+        value={mm}
+        disabled={disabled}
+        onChange={(e) => {
+          const nextM = sanitize2(e.target.value);
+          setMm(nextM);
+          if (hh.length === 2 && nextM.length === 2) commit(hh, nextM);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') commit(hh, mm);
+        }}
+        className="w-10 sm:w-12 text-center outline-none bg-transparent"
+      />
+    </div>
+  );
+}

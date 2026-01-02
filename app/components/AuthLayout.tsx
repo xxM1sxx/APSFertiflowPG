@@ -27,7 +27,7 @@ export default function AuthLayout({ children, title, subtitle }: AuthLayoutProp
           {/* Form Section */}
           <div className="w-full lg:w-1/2 p-8 lg:p-12">
             <div className="text-center mb-8">
-              <div className="flex justify-center mb-4">
+              <div className="flex justify-center mb-0">
                 <Logo />
               </div>
               <h1 className="text-2xl font-bold text-gray-800">{title}</h1>
