@@ -281,6 +281,13 @@ export default function Dashboard() {
     }
   };
 
+  useEffect(() => {
+    const id = setInterval(() => {
+      loadLatestSensorData();
+    }, 5000);
+    return () => clearInterval(id);
+  }, []);
+
   // Handle relay status messages from ESP32
   const handleRelayStatus = async (message: string) => {
     console.log('🔄 handleRelayStatus called with message:', message);
@@ -488,10 +495,6 @@ export default function Dashboard() {
               setMqttStatus('Terhubung ke MQTT broker');
               console.log('MQTT connected successfully');
               
-          // Subscribe ke topik sensor
-          console.log('Subscribing to silagung/sensor topic...');
-          subscribeTopic(mqttTopics.sensor, handleSensorData);
-          
           // Subscribe ke topik relay status
           console.log('Subscribing to silagung/system topic...');
           subscribeTopic('silagung/system', handleRelayStatus);
@@ -529,7 +532,6 @@ export default function Dashboard() {
     
     // Cleanup: Putuskan koneksi MQTT saat komponen unmount
     return () => {
-      unsubscribeTopic(mqttTopics.sensor);
       unsubscribeTopic('silagung/system');
       unsubscribeTopic(mqttTopics.irrigationAck);
       if (connectionCleanup) {

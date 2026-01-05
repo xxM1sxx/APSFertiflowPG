@@ -79,20 +79,10 @@ export async function signUp(email: string, password: string, metadata?: { name?
   return { data, error };
 }
 
-/**
- * Get latest sensor reading from database
- */
 export async function getLatestSensorReading() {
-  const { data: { user } } = await supabase.auth.getUser();
-  
-  if (!user) {
-    return { data: null, error: new Error('User not authenticated') };
-  }
-
   const { data, error } = await supabase
     .from('sensor_readings')
     .select('*')
-    .eq('user_id', user.id)
     .order('created_at', { ascending: false })
     .limit(1)
     .single();
