@@ -2,8 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import Gauge from '../components/Gauge';
 import Tank from '../components/Tank';
 import { useNavigate } from 'react-router';
-import { getSession, signOut, supabase, updatePassword, updateUserProfile, getPlantingPhases, createPlantingPhase, updatePlantingPhase, deletePlantingPhase, getFertigationLands, updateFertigationLand, getIrrigationSchedules, createIrrigationSchedule, updateIrrigationSchedule, deleteIrrigationSchedule, getIrrigationSchedulesByPhase, getRelayStatus, upsertRelayStatus, saveSensorReading, getLatestSensorReading, type RelayStatus } from '../lib/supabase';
-import type { PlantingPhase, FertigationLand, IrrigationSchedule } from '../lib/supabase';
+import { getSession, signOut, supabase, updatePassword, updateUserProfile, getPlantingPhases, createPlantingPhase, updatePlantingPhase, deletePlantingPhase, getFertigationLands, updateFertigationLand, getIrrigationSchedules, createIrrigationSchedule, updateIrrigationSchedule, deleteIrrigationSchedule, getIrrigationSchedulesByPhase, getRelayStatus, upsertRelayStatus, saveSensorReading, getLatestSensorReading, getIrrigationLogs, type RelayStatus } from '../lib/supabase';
+import type { PlantingPhase, FertigationLand, IrrigationSchedule, IrrigationLog, IrrigationLogSortColumn } from '../lib/supabase';
 import { subscribeTopic, unsubscribeTopic, publish, mqttTopics, sendIrrigationConfig, sendMultipleIrrigationConfigs, type IrrigationConfig } from '../lib/mqtt';
 import MqttManager from '../lib/mqttManager';
 import '../styles/auth.scss';
@@ -130,6 +130,16 @@ export default function Dashboard() {
   const [scheduleSendMessage, setScheduleSendMessage] = useState('');
   const [configSaveMessage, setConfigSaveMessage] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(true);
+
+  const [irrigationLogs, setIrrigationLogs] = useState<IrrigationLog[]>([]);
+  const [irrigationLogsLoading, setIrrigationLogsLoading] = useState(false);
+  const [irrigationLogsError, setIrrigationLogsError] = useState('');
+  const [irrigationLogsPage, setIrrigationLogsPage] = useState(1);
+  const [irrigationLogsPageSize, setIrrigationLogsPageSize] = useState(10);
+  const [irrigationLogsTotal, setIrrigationLogsTotal] = useState(0);
+  const [irrigationLogsSortBy, setIrrigationLogsSortBy] = useState<IrrigationLogSortColumn>('created_at');
+  const [irrigationLogsSortDir, setIrrigationLogsSortDir] = useState<'asc' | 'desc'>('desc');
+  const [irrigationLogsRealtimeTick, setIrrigationLogsRealtimeTick] = useState(0);
 
   // Map UI controls to relay numbers
   const relayMapping = {
@@ -596,6 +606,43 @@ export default function Dashboard() {
     }
   }, [activeMenu]);
 
+  useEffect(() => {
+    if (activeMenu === 'log') {
+      loadIrrigationLogs();
+    }
+  }, [activeMenu, irrigationLogsPage, irrigationLogsPageSize, irrigationLogsSortBy, irrigationLogsSortDir, irrigationLogsRealtimeTick]);
+
+  useEffect(() => {
+    if (activeMenu !== 'log') return;
+    if (!user?.id) return;
+
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const channel = supabase
+      .channel(`irrigation_logs_realtime_${user.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'irrigation_logs',
+          filter: `user_id=eq.${user.id}`,
+        },
+        () => {
+          if (refreshTimer) clearTimeout(refreshTimer);
+          refreshTimer = setTimeout(() => {
+            setIrrigationLogsRealtimeTick((v) => v + 1);
+          }, 300);
+        }
+      )
+      .subscribe();
+
+    return () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      supabase.removeChannel(channel);
+    };
+  }, [activeMenu, user?.id]);
+
 
 
   const handleSignOut = async () => {
@@ -734,6 +781,52 @@ export default function Dashboard() {
   const handleCancelEdit = () => {
     setEditingPhase(null);
     setPhaseForm({ nama_fase_tanam: '', kebutuhan_air: '', target_ec: '', jenis_irigasi: 'air_nutrisi' });
+  };
+
+  const loadIrrigationLogs = async () => {
+    setIrrigationLogsLoading(true);
+    setIrrigationLogsError('');
+    try {
+      const { data, count, error } = await getIrrigationLogs({
+        page: irrigationLogsPage,
+        pageSize: irrigationLogsPageSize,
+        sortBy: irrigationLogsSortBy,
+        sortDirection: irrigationLogsSortDir
+      });
+
+      if (error) {
+        setIrrigationLogs([]);
+        setIrrigationLogsTotal(0);
+        setIrrigationLogsError(error.message || 'Gagal memuat log irigasi');
+        return;
+      }
+
+      const total = typeof count === 'number' ? count : 0;
+      const totalPages = Math.max(1, Math.ceil(total / irrigationLogsPageSize));
+      if (irrigationLogsPage > totalPages) {
+        setIrrigationLogsPage(totalPages);
+        return;
+      }
+
+      setIrrigationLogs(data || []);
+      setIrrigationLogsTotal(total);
+    } catch (error: any) {
+      setIrrigationLogs([]);
+      setIrrigationLogsTotal(0);
+      setIrrigationLogsError(error?.message || 'Gagal memuat log irigasi');
+    } finally {
+      setIrrigationLogsLoading(false);
+    }
+  };
+
+  const handleIrrigationLogsSort = (column: IrrigationLogSortColumn) => {
+    setIrrigationLogsPage(1);
+    if (irrigationLogsSortBy === column) {
+      setIrrigationLogsSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+      return;
+    }
+    setIrrigationLogsSortBy(column);
+    setIrrigationLogsSortDir(column === 'created_at' ? 'desc' : 'asc');
   };
 
   // Fertigation management functions
@@ -1337,6 +1430,26 @@ export default function Dashboard() {
     );
   };
 
+  const formatIsoDateTime = (iso?: string | null) => {
+    if (!iso) return '-';
+    const trimmed = String(iso).trim();
+    if (!trimmed) return '-';
+    return trimmed.replace('T', ' ').replace('Z', '').slice(0, 19);
+  };
+
+  const irrigationLogsTotalPages = Math.max(
+    1,
+    Math.ceil(irrigationLogsTotal / irrigationLogsPageSize)
+  );
+  const irrigationLogsFrom =
+    irrigationLogsTotal === 0
+      ? 0
+      : (irrigationLogsPage - 1) * irrigationLogsPageSize + 1;
+  const irrigationLogsTo = Math.min(
+    irrigationLogsPage * irrigationLogsPageSize,
+    irrigationLogsTotal
+  );
+
   if (loading) {
     return <div className="min-h-screen bg-gray-50 flex items-center justify-center">Loading...</div>;
   }
@@ -1424,6 +1537,20 @@ export default function Dashboard() {
               </svg>
               Manage Irrigation
             </button>
+
+            <button 
+              onClick={() => setActiveMenu('log')}
+              className={`w-full flex items-center px-4 py-3 text-left rounded-lg transition-colors ${
+                activeMenu === 'log' 
+                  ? 'bg-blue-50 text-blue-700 border-r-4 border-blue-700' 
+                  : 'text-gray-700 hover:bg-gray-50'
+              }`}
+            >
+              <svg className="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h10M9 16h10M9 8h10M5 8h.01M5 12h.01M5 16h.01" />
+              </svg>
+              Log
+            </button>
             
             <button 
               onClick={() => setActiveMenu('settings')}
@@ -1490,19 +1617,7 @@ export default function Dashboard() {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={sidebarOpen ? "M6 18L18 6M6 6l12 12" : "M4 6h16M4 12h16M4 18h16"} />
             </svg>
           </button>
-          <h1 className="text-2xl md:text-3xl font-bold text-gray-900">
-            {activeMenu === 'dashboard' && 'Direct Controll'}
-            {activeMenu === 'analytics' && 'Manage Irrigation'}
-            {activeMenu === 'settings' && 'Setting'}
-            {activeMenu === 'account' && 'Account'}
-          </h1>
-          </div>
-          <p className="text-gray-600 mt-0.5 md:mt-1">
-            {activeMenu === 'dashboard' && 'Kontrol langsung sistem fertigasi dan monitoring sensor'}
-            {activeMenu === 'analytics' && 'Kelola jadwal penyiraman dan lahan fertigasi'}
-            {activeMenu === 'settings' && 'Konfigurasi fase tanam dan parameter fertigasi'}
-            {activeMenu === 'account' && 'Kelola informasi akun dan keamanan Anda'}
-          </p>
+        </div>
         
         
         {/* Dashboard Content */}
@@ -1749,19 +1864,21 @@ export default function Dashboard() {
         {/* Analytics Content - Page 2 */}
         {activeMenu === 'analytics' && (
           <div className="space-y-6">
-            {/* Header */}
-            <div className="bg-white p-8 rounded-xl shadow-sm border border-gray-100">
-              <div className="text-center">
-                <div className="w-16 h-16 bg-blue-100 rounded-full flex items-center justify-center mx-auto mb-4">
-                  <svg className="w-8 h-8 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19.428 15.428a2 2 0 00-1.022-.547l-2.387-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 7.172V5L8 4z" />
-                  </svg>
+            <div className="bg-white p-6 sm:p-8 rounded-xl shadow-sm border border-gray-100">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div className="flex items-start gap-4">
+                  <div className="w-12 h-12 bg-blue-100 rounded-full flex items-center justify-center shrink-0">
+                    <svg className="w-6 h-6 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19.428 15.428a2 2 0 00-1.022-.547l-2.387-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 7.172V5L8 4z" />
+                    </svg>
+                  </div>
+                  <div>
+                    <h2 className="text-xl sm:text-2xl font-bold text-gray-900">Manajemen Fertigasi</h2>
+                    <p className="text-sm sm:text-base text-gray-600 mt-1">Kelola jadwal penyiraman dan fase tanam untuk setiap lahan fertigasi.</p>
+                  </div>
                 </div>
-                <h2 className="text-2xl font-bold text-gray-900 mb-2">Manajemen Fertigasi</h2>
-                <p className="text-gray-600 mb-4">Kelola jadwal penyiraman dan fase tanam untuk setiap lahan fertigasi.</p>
-                
-                {/* Save Configuration */}
-                <div className="mt-6 flex items-center justify-center gap-3">
+
+                <div className="flex items-center justify-start sm:justify-end gap-3 flex-wrap">
                   <button
                     onClick={sendAllLandsConfigToESP32}
                     disabled={scheduleSendPending}
@@ -1901,22 +2018,178 @@ export default function Dashboard() {
           </div>
         )}
 
-        {/* Settings Content - Page 3 */}
-        {activeMenu === 'settings' && (
-          <div className="space-y-4 sm:space-y-6">
-            {/* Header */}
-            <div className="bg-white p-4 sm:p-6 lg:p-8 rounded-xl shadow-sm border border-gray-100">
-              <div className="text-center">
-                <div className="w-12 h-12 sm:w-16 sm:h-16 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-3 sm:mb-4">
-                  <svg className="w-6 h-6 sm:w-8 sm:h-8 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6V4m0 2a2 2 0 100 4m0-4a 2 2 0 110 4m-6 8a2 2 0 100-4m0 4a 2 2 0 100 4m0-4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 100 4m0-4v2m0-6V4" />
-                  </svg>
+        {activeMenu === 'log' && (
+          <div className="space-y-6">
+            <div className="bg-white p-6 sm:p-8 rounded-xl shadow-sm border border-gray-100">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div>
+                  <h2 className="text-xl sm:text-2xl font-bold text-gray-900">Log</h2>
+                  <p className="text-sm sm:text-base text-gray-600 mt-1">Riwayat eksekusi jadwal irigasi dari perangkat</p>
                 </div>
-                <h2 className="text-xl sm:text-2xl font-bold text-gray-900 mb-1 sm:mb-2">Pengaturan Fase Tanam</h2>
-                <p className="text-sm sm:text-base text-gray-600 mb-4 sm:mb-6">Kelola fase tanam dengan kebutuhan air dan target EC untuk sistem Fertigasi.</p>
+                <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
+                  <button
+                    type="button"
+                    onClick={() => loadIrrigationLogs()}
+                    disabled={irrigationLogsLoading}
+                    className={`px-4 py-2 rounded-lg font-medium text-sm border transition-colors ${
+                      irrigationLogsLoading
+                        ? 'bg-gray-100 text-gray-500 border-gray-200 cursor-not-allowed'
+                        : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                    }`}
+                  >
+                    Refresh
+                  </button>
+                  <select
+                    value={irrigationLogsPageSize}
+                    onChange={(e) => {
+                      setIrrigationLogsPage(1);
+                      setIrrigationLogsPageSize(Number(e.target.value));
+                    }}
+                    className="px-3 py-2 rounded-lg border border-gray-300 bg-white text-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                    aria-label="Ukuran halaman log"
+                  >
+                    <option value={10}>10 / halaman</option>
+                    <option value={25}>25 / halaman</option>
+                    <option value={50}>50 / halaman</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="mt-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-sm text-gray-600">
+                <div>
+                  {irrigationLogsTotal > 0 ? (
+                    <span>
+                      Menampilkan {irrigationLogsFrom}–{irrigationLogsTo} dari {irrigationLogsTotal} data
+                    </span>
+                  ) : (
+                    <span>Total 0 data</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIrrigationLogsPage((p) => Math.max(1, p - 1))}
+                    disabled={irrigationLogsLoading || irrigationLogsPage <= 1}
+                    className={`px-3 py-2 rounded-lg border text-sm transition-colors ${
+                      irrigationLogsLoading || irrigationLogsPage <= 1
+                        ? 'bg-gray-100 text-gray-500 border-gray-200 cursor-not-allowed'
+                        : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                    }`}
+                  >
+                    Prev
+                  </button>
+                  <span className="text-sm text-gray-600">
+                    Halaman {Math.min(irrigationLogsPage, irrigationLogsTotalPages)} / {irrigationLogsTotalPages}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setIrrigationLogsPage((p) => Math.min(irrigationLogsTotalPages, p + 1))}
+                    disabled={irrigationLogsLoading || irrigationLogsPage >= irrigationLogsTotalPages}
+                    className={`px-3 py-2 rounded-lg border text-sm transition-colors ${
+                      irrigationLogsLoading || irrigationLogsPage >= irrigationLogsTotalPages
+                        ? 'bg-gray-100 text-gray-500 border-gray-200 cursor-not-allowed'
+                        : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                    }`}
+                  >
+                    Next
+                  </button>
+                </div>
               </div>
             </div>
 
+            {irrigationLogsError && (
+              <div className="bg-red-50 text-red-700 border border-red-200 rounded-lg p-4">
+                {irrigationLogsError}
+              </div>
+            )}
+
+            <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="min-w-full divide-y divide-gray-200">
+                  <thead className="bg-gray-50">
+                    <tr>
+                      {([
+                        { key: 'created_at', label: 'Waktu' },
+                        { key: 'land_name', label: 'Lahan' },
+                        { key: 'schedule_time', label: 'Jadwal' },
+                        { key: 'irrigation_type', label: 'Jenis' },
+                        { key: 'target_ec', label: 'Target EC' },
+                        { key: 'water_plan', label: 'Plan Air' },
+                        { key: 'water_delivered', label: 'Terkirim' },
+                        { key: 'result', label: 'Hasil' },
+                        { key: 'finish_time', label: 'Selesai' },
+                      ] as Array<{ key: IrrigationLogSortColumn; label: string }>).map((col) => {
+                        const active = irrigationLogsSortBy === col.key;
+                        const arrow = active ? (irrigationLogsSortDir === 'asc' ? '▲' : '▼') : '';
+                        return (
+                          <th
+                            key={col.key}
+                            scope="col"
+                            className="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider whitespace-nowrap"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleIrrigationLogsSort(col.key)}
+                              className={`inline-flex items-center gap-1 hover:text-gray-900 ${
+                                active ? 'text-gray-900' : ''
+                              }`}
+                            >
+                              <span>{col.label}</span>
+                              <span className="text-[10px] leading-none">{arrow}</span>
+                            </button>
+                          </th>
+                        );
+                      })}
+                    </tr>
+                  </thead>
+                  <tbody className="bg-white divide-y divide-gray-100">
+                    {irrigationLogsLoading ? (
+                      <tr>
+                        <td colSpan={9} className="px-4 py-8 text-center text-sm text-gray-500">
+                          Memuat data...
+                        </td>
+                      </tr>
+                    ) : irrigationLogs.length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className="px-4 py-8 text-center text-sm text-gray-500">
+                          Belum ada log.
+                        </td>
+                      </tr>
+                    ) : (
+                      irrigationLogs.map((log) => (
+                        <tr key={log.id} className="hover:bg-gray-50">
+                          <td className="px-4 py-3 text-sm text-gray-700 whitespace-nowrap">
+                            {formatIsoDateTime(log.created_at)}
+                          </td>
+                          <td className="px-4 py-3 text-sm text-gray-700 whitespace-nowrap">{log.land_name}</td>
+                          <td className="px-4 py-3 text-sm text-gray-700 whitespace-nowrap">{log.schedule_time}</td>
+                          <td className="px-4 py-3 text-sm text-gray-700 whitespace-nowrap">{log.irrigation_type}</td>
+                          <td className="px-4 py-3 text-sm text-gray-700 whitespace-nowrap">
+                            {log.target_ec === null || log.target_ec === undefined ? '-' : log.target_ec}
+                          </td>
+                          <td className="px-4 py-3 text-sm text-gray-700 whitespace-nowrap">
+                            {log.water_plan === null || log.water_plan === undefined ? '-' : log.water_plan}
+                          </td>
+                          <td className="px-4 py-3 text-sm text-gray-700 whitespace-nowrap">
+                            {log.water_delivered === null || log.water_delivered === undefined ? '-' : log.water_delivered}
+                          </td>
+                          <td className="px-4 py-3 text-sm text-gray-700 whitespace-nowrap">{log.result}</td>
+                          <td className="px-4 py-3 text-sm text-gray-700 whitespace-nowrap">
+                            {formatIsoDateTime(log.finish_time)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Settings Content - Page 3 */}
+        {activeMenu === 'settings' && (
+          <div className="space-y-4 sm:space-y-6">
             {/* Form untuk menambah/edit fase tanam */}
             <div className="bg-white p-4 sm:p-6 rounded-xl shadow-sm border border-gray-100">
               <h3 className="text-lg font-semibold text-gray-900 mb-4">
@@ -2214,7 +2487,6 @@ export default function Dashboard() {
                 <p className="text-sm sm:text-base text-gray-600 mb-4 sm:mb-6">Kelola informasi akun dan keamanan Anda di sini.</p>
               </div>
             </div>
-            
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
               {/* User Information */}
               <div className="bg-white p-4 sm:p-6 rounded-xl shadow-sm border border-gray-100">

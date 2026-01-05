@@ -221,6 +221,31 @@ export interface IrrigationSchedule {
   updated_at: string;
 }
 
+export interface IrrigationLog {
+  id: string;
+  user_id: string;
+  land_name: string;
+  schedule_time: string;
+  irrigation_type: string;
+  target_ec: number | null;
+  water_plan: number | null;
+  water_delivered: number | null;
+  result: string;
+  finish_time: string | null;
+  created_at: string;
+}
+
+export type IrrigationLogSortColumn =
+  | 'created_at'
+  | 'land_name'
+  | 'schedule_time'
+  | 'irrigation_type'
+  | 'target_ec'
+  | 'water_plan'
+  | 'water_delivered'
+  | 'result'
+  | 'finish_time';
+
 // Fertigation Lands CRUD
 export async function getFertigationLands() {
   const { data, error } = await supabase
@@ -297,6 +322,36 @@ export async function deleteIrrigationSchedule(id: string) {
     .delete()
     .eq('id', id);
   return { data, error };
+}
+
+export async function getIrrigationLogs(options?: {
+  page?: number;
+  pageSize?: number;
+  sortBy?: IrrigationLogSortColumn;
+  sortDirection?: 'asc' | 'desc';
+}) {
+  const { data: { user } } = await supabase.auth.getUser();
+
+  if (!user) {
+    return { data: null, count: 0, error: new Error('User not authenticated') };
+  }
+
+  const page = options?.page && options.page > 0 ? options.page : 1;
+  const pageSize = options?.pageSize && options.pageSize > 0 ? options.pageSize : 10;
+  const sortBy: IrrigationLogSortColumn = options?.sortBy || 'created_at';
+  const sortDirection = options?.sortDirection || 'desc';
+
+  const from = (page - 1) * pageSize;
+  const to = from + pageSize - 1;
+
+  const { data, error, count } = await supabase
+    .from('irrigation_logs')
+    .select('*', { count: 'exact' })
+    .eq('user_id', user.id)
+    .order(sortBy, { ascending: sortDirection === 'asc' })
+    .range(from, to);
+
+  return { data, count: count ?? 0, error };
 }
 
 // User MQTT ID Types and Functions
