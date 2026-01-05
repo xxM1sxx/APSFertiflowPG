@@ -61,6 +61,11 @@
   font-size: 0.875rem;
 }
 
+.form-input::-ms-reveal,
+.form-input::-ms-clear {
+  display: none;
+}
+
 .form-input:focus {
   outline: none;
   border-color: #22c55e;

@@ -457,7 +457,7 @@ export default function Dashboard() {
       try {
         const { data: session } = await getSession();
         if (!session.session) {
-          navigate('/login');
+          navigate('/');
         } else {
           setUser(session.session.user);
           setUserProfile({
@@ -519,7 +519,7 @@ export default function Dashboard() {
         }
       } catch (error) {
         console.error('Session check error:', error);
-        navigate('/login');
+        navigate('/');
       } finally {
         // Pastikan loading selalu di-set ke false
         setLoading(false);
@@ -1378,15 +1378,17 @@ export default function Dashboard() {
             <p className="text-sm text-gray-500 mt-1">Smart Fertigation System</p>
           </div>
           
-          {/* MQTT Status */}
+          {/* Web Status */}
           <div className="mt-4 p-3 bg-gray-50 rounded-lg">
             <div className="flex items-center justify-between mb-2">
-              <span className="text-sm font-medium">MQTStatus:</span>
+              <span className="text-sm font-medium">Web Status:</span>
               <span className={`text-xs px-2 py-1 rounded ${mqttConnected ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
                 {mqttConnected ? 'Connected' : 'Disconnected'}
               </span>
             </div>
-            <p className="text-xs text-gray-500">{mqttStatus}</p>
+            <p className="text-xs text-gray-500">
+              {mqttConnected ? 'Sistem siap digunakan' : 'Sedang mencoba menyambungkan ulang'}
+            </p>
           </div>
         </div>
         

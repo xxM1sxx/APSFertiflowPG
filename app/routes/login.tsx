@@ -8,6 +8,7 @@ export default function Login() {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
   const navigate = useNavigate();
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -55,15 +56,26 @@ export default function Login() {
         
         <div className="form-group">
           <label htmlFor="password" className="form-label text-sm sm:text-base">Password</label>
-          <input
-            id="password"
-            type="password"
-            className="form-input text-sm sm:text-base px-3 sm:px-4 py-2 sm:py-3"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            required
-            placeholder="Masukkan password Anda"
-          />
+          <div className="relative">
+            <input
+              id="password"
+              type={showPassword ? 'text' : 'password'}
+              className="form-input text-sm sm:text-base px-3 sm:px-4 py-2 sm:py-3 pr-10"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+              placeholder="Masukkan password Anda"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((prev) => !prev)}
+              className="absolute inset-y-0 right-0 flex items-center pr-3 text-gray-400 hover:text-gray-600 focus:outline-none"
+            >
+              <span className="text-xs sm:text-sm font-medium">
+                {showPassword ? 'Sembunyikan' : 'Lihat'}
+              </span>
+            </button>
+          </div>
         </div>
         
         <button 
@@ -74,19 +86,6 @@ export default function Login() {
           {loading ? 'Memproses...' : 'Login'}
         </button>
       </form>
-      
-      <div className="auth-footer mt-6 sm:mt-8">
-        <p className="text-sm sm:text-base">
-          Belum punya akun?{' '}
-          <button 
-            type="button"
-            onClick={() => navigate('/register')}
-            className="auth-link text-sm sm:text-base font-medium"
-          >
-            Daftar
-          </button>
-        </p>
-      </div>
     </AuthLayout>
   );
 }

@@ -100,7 +100,7 @@ export const connectMqtt = async (): Promise<boolean> => {
         username: MQTT_USERNAME,
         password: MQTT_PASSWORD,
         keepalive: 60, // 60 seconds
-        reconnectPeriod: 1000, // Auto-reconnect every 1 second
+        reconnectPeriod: 0, // Disable built-in auto-reconnect; handled by MqttManager
         connectTimeout: 30 * 1000, // 30 seconds
         clean: false, // Set to false to maintain session state      
         protocol: 'wss',
@@ -169,29 +169,16 @@ export const connectMqtt = async (): Promise<boolean> => {
       client.on('close', () => {
         console.log('🔌 MQTT connection closed');
         isConnected = false;
-        // Clear ping interval
         if (pingInterval) {
           clearInterval(pingInterval);
           pingInterval = null;
         }
         connectionListeners.forEach(listener => listener(false));
-        
-        // Only trigger reconnect if it's not manual disconnect
         if (!isManualDisconnect) {
-          console.log('🔌 Unexpected disconnect, will trigger reconnect...');
-          // Notify manager to reconnect (with delay)
-          setTimeout(() => {
-            connectionListeners.forEach(listener => listener(false)); // Trigger reconnect
-          }, 1000); // 1 second delay before notifying manager
+          console.log('🔌 Unexpected disconnect, relying on mqtt.js auto-reconnect...');
         } else {
           console.log('🔌 Manual disconnect detected, no auto-reconnect');
         }
-      });
-
-      client.on('reconnect', () => {
-        reconnectAttempts++;
-        console.log(`🔄 Attempting to reconnect... (#${reconnectAttempts})`);
-        // Do not force-close; let mqtt.js handle reconnection continuously
       });
 
       client.on('message', (topic, message, packet) => {

@@ -22,6 +22,7 @@ class MqttManager {
   }
 
   async connect(): Promise<boolean> {
+    this.isManualDisconnect = false;
     // Check if user is authenticated before connecting
     const { data: session, error } = await getSession();
     
@@ -104,7 +105,7 @@ class MqttManager {
 
   disconnect(): void {
     console.log('🔌 Manual disconnect requested');
-    this.isManualDisconnect = true; // Mark as manual disconnect
+    this.isManualDisconnect = true;
     this.clearReconnectTimer();
     this.currentUserId = null;
     disconnectMqtt();
@@ -113,8 +114,14 @@ class MqttManager {
   }
 
   onConnectionChange(callback: (connected: boolean) => void): () => void {
-    addConnectionListener(callback);
-    return () => removeConnectionListener(callback);
+    const wrappedCallback = (connected: boolean) => {
+      if (!connected && !this.isManualDisconnect) {
+        this.scheduleReconnect();
+      }
+      callback(connected);
+    };
+    addConnectionListener(wrappedCallback);
+    return () => removeConnectionListener(wrappedCallback);
   }
 
   getCurrentUserId(): string | null {
