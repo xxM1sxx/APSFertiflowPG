@@ -166,3 +166,57 @@ Contoh 2 – beberapa konfigurasi sekaligus (batch):
 - Disarankan perangkat subscribe ke `silagung/control` untuk menerima perintah.
 - Perangkat dapat publish umpan balik ke `silagung/system` menggunakan salah satu format di atas.
 - Aplikasi saat ini menonaktifkan penerimaan data MQTT di halaman dashboard sesuai permintaan Anda.
+
+## Topik Log Irigasi (Tes via HiveMQ Cloud)
+
+Catatan: Dashboard menampilkan log dari database Supabase (tabel `irrigation_logs`), bukan langsung dari MQTT. Payload di bawah ini dipakai untuk tes kirim dari HiveMQ Cloud (perangkat/backend penerima MQTT perlu menyimpan payload ini ke tabel `irrigation_logs` agar muncul di Dashboard → Log).
+
+### Rekomendasi topik
+
+- Topik: `silagung/irrigation/log`
+- QoS: 1
+
+### Contoh payload (sukses)
+
+```json
+{
+  "userId": "00000000-0000-0000-0000-000000000000",
+  "landName": "Lahan 1",
+  "scheduleTime": "08:00",
+  "irrigationType": "air_nutrisi",
+  "targetEc": 1.6,
+  "waterPlan": 2.5,
+  "waterDelivered": 2.4,
+  "result": "success",
+  "finishTime": "2025-01-01T08:05:00Z"
+}
+```
+
+### Contoh payload (gagal)
+
+```json
+{
+  "userId": "00000000-0000-0000-0000-000000000000",
+  "landName": "Lahan 2",
+  "scheduleTime": "12:00",
+  "irrigationType": "air",
+  "targetEc": null,
+  "waterPlan": 3.0,
+  "waterDelivered": 0.0,
+  "result": "failed: low water level",
+  "finishTime": "2025-01-01T12:01:30Z"
+}
+```
+
+### Pemetaan ke tabel `irrigation_logs`
+
+- `userId` → `user_id`
+- `landName` → `land_name`
+- `scheduleTime` → `schedule_time`
+- `irrigationType` → `irrigation_type`
+- `targetEc` → `target_ec`
+- `waterPlan` → `water_plan`
+- `waterDelivered` → `water_delivered`
+- `result` → `result`
+- `finishTime` → `finish_time`
+- `created_at` diisi waktu insert (atau samakan dengan `finishTime` sesuai kebutuhan)

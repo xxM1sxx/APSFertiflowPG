@@ -85,6 +85,20 @@ const initializeMqttClientId = async (): Promise<string> => {
 export const connectMqtt = async (): Promise<boolean> => {
   return new Promise(async (resolve, reject) => {
     try {
+      isManualDisconnect = false;
+
+      if (client) {
+        try {
+          client.end(true);
+        } catch {}
+        client = null;
+      }
+      isConnected = false;
+      if (pingInterval) {
+        clearInterval(pingInterval);
+        pingInterval = null;
+      }
+
       // Initialize user-specific MQTT Client ID
       MQTT_CLIENT_ID = await initializeMqttClientId();
       
@@ -117,8 +131,10 @@ export const connectMqtt = async (): Promise<boolean> => {
       };
 
       client = mqtt.connect(brokerUrl, options);
+      const activeClient = client;
 
-      client.on('connect', () => {
+      activeClient.on('connect', () => {
+        if (client !== activeClient) return;
         console.log('✅ Connected to HiveMQ broker with Client ID:', MQTT_CLIENT_ID);
         isConnected = true;
         reconnectAttempts = 0;
@@ -130,7 +146,7 @@ export const connectMqtt = async (): Promise<boolean> => {
           clearInterval(pingInterval);
         }
         pingInterval = setInterval(() => {
-          if (client && isConnected) {
+          if (client === activeClient && isConnected) {
             // Send a ping by publishing to a heartbeat topic        
             publish(`${mqttTopics.control}/heartbeat`, JSON.stringify({
               clientId: MQTT_CLIENT_ID,
@@ -143,7 +159,7 @@ export const connectMqtt = async (): Promise<boolean> => {
         // Resubscribe to previously registered topics after reconnect
         try {
           for (const [topic] of messageHandlers) {
-            client?.subscribe(topic, (error) => {
+            activeClient.subscribe(topic, (error) => {
               if (error) {
                 console.error(`❌ Error resubscribing to ${topic}:`, error);
               } else {
@@ -159,29 +175,43 @@ export const connectMqtt = async (): Promise<boolean> => {
         resolve(true);
       });
 
-      client.on('error', (error) => {
+      activeClient.on('error', (error) => {
+        if (client !== activeClient) return;
         console.error('❌ MQTT connection error:', error);
         isConnected = false;
+        try {
+          activeClient.end(true);
+        } catch {}
+        if (client === activeClient) {
+          client = null;
+        }
         connectionListeners.forEach(listener => listener(false));
+        if (pingInterval) {
+          clearInterval(pingInterval);
+          pingInterval = null;
+        }
         reject(error);
       });
 
-      client.on('close', () => {
+      activeClient.on('close', () => {
+        if (client !== activeClient) return;
         console.log('🔌 MQTT connection closed');
         isConnected = false;
+        client = null;
         if (pingInterval) {
           clearInterval(pingInterval);
           pingInterval = null;
         }
         connectionListeners.forEach(listener => listener(false));
         if (!isManualDisconnect) {
-          console.log('🔌 Unexpected disconnect, relying on mqtt.js auto-reconnect...');
+          console.log('🔌 Unexpected disconnect, waiting for MqttManager to reconnect...');
         } else {
           console.log('🔌 Manual disconnect detected, no auto-reconnect');
         }
       });
 
-      client.on('message', (topic, message, packet) => {
+      activeClient.on('message', (topic, message, packet) => {
+        if (client !== activeClient) return;
         handleMessage(topic, message, packet);
       });
 
@@ -358,9 +388,9 @@ export const publishMessage = (topic: string, message: string): void => {
  * Subscribe to topic
  */
 export const subscribeTopic = (topic: string, callback: (message: string) => void): void => {
+  messageHandlers.set(topic, callback);
   if (client && isConnected) {
     console.log(`Subscribing to ${topic}`);
-    messageHandlers.set(topic, callback);
     client.subscribe(topic, (error) => {
       if (error) {
         console.error(`Error subscribing to ${topic}:`, error);
@@ -377,9 +407,9 @@ export const subscribeTopic = (topic: string, callback: (message: string) => voi
  * Unsubscribe from topic
  */
 export const unsubscribeTopic = (topic: string): void => {
+  messageHandlers.delete(topic);
   if (client && isConnected) {
     console.log(`Unsubscribing from ${topic}`);
-    messageHandlers.delete(topic);
     client.unsubscribe(topic);
   } else {
     console.warn('MQTT client not connected, cannot unsubscribe from topic');

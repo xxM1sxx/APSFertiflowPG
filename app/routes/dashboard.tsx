@@ -140,6 +140,31 @@ export default function Dashboard() {
   const [irrigationLogsSortBy, setIrrigationLogsSortBy] = useState<IrrigationLogSortColumn>('created_at');
   const [irrigationLogsSortDir, setIrrigationLogsSortDir] = useState<'asc' | 'desc'>('desc');
   const [irrigationLogsRealtimeTick, setIrrigationLogsRealtimeTick] = useState(0);
+  const irrigationLogsLoadingRef = useRef(false);
+  const irrigationLogsPageRef = useRef(1);
+  const irrigationLogsPageSizeRef = useRef(10);
+  const irrigationLogsSortByRef = useRef<IrrigationLogSortColumn>('created_at');
+  const irrigationLogsSortDirRef = useRef<'asc' | 'desc'>('desc');
+
+  useEffect(() => {
+    irrigationLogsLoadingRef.current = irrigationLogsLoading;
+  }, [irrigationLogsLoading]);
+
+  useEffect(() => {
+    irrigationLogsPageRef.current = irrigationLogsPage;
+  }, [irrigationLogsPage]);
+
+  useEffect(() => {
+    irrigationLogsPageSizeRef.current = irrigationLogsPageSize;
+  }, [irrigationLogsPageSize]);
+
+  useEffect(() => {
+    irrigationLogsSortByRef.current = irrigationLogsSortBy;
+  }, [irrigationLogsSortBy]);
+
+  useEffect(() => {
+    irrigationLogsSortDirRef.current = irrigationLogsSortDir;
+  }, [irrigationLogsSortDir]);
 
   // Map UI controls to relay numbers
   const relayMapping = {
@@ -628,7 +653,24 @@ export default function Dashboard() {
           table: 'irrigation_logs',
           filter: `user_id=eq.${user.id}`,
         },
-        () => {
+        (payload: any) => {
+          if (payload?.eventType === 'INSERT' && payload?.new?.id) {
+            const inserted = payload.new as IrrigationLog;
+            const page = irrigationLogsPageRef.current;
+            const pageSize = irrigationLogsPageSizeRef.current;
+            const sortBy = irrigationLogsSortByRef.current;
+            const sortDir = irrigationLogsSortDirRef.current;
+
+            if (page === 1 && sortBy === 'created_at' && sortDir === 'desc') {
+              setIrrigationLogs((prev) => {
+                if (prev.some((row) => row.id === inserted.id)) return prev;
+                return [inserted, ...prev].slice(0, pageSize);
+              });
+              setIrrigationLogsTotal((prev) => prev + 1);
+              return;
+            }
+          }
+
           if (refreshTimer) clearTimeout(refreshTimer);
           refreshTimer = setTimeout(() => {
             setIrrigationLogsRealtimeTick((v) => v + 1);
@@ -787,11 +829,16 @@ export default function Dashboard() {
     setIrrigationLogsLoading(true);
     setIrrigationLogsError('');
     try {
+      const page = irrigationLogsPageRef.current;
+      const pageSize = irrigationLogsPageSizeRef.current;
+      const sortBy = irrigationLogsSortByRef.current;
+      const sortDir = irrigationLogsSortDirRef.current;
+
       const { data, count, error } = await getIrrigationLogs({
-        page: irrigationLogsPage,
-        pageSize: irrigationLogsPageSize,
-        sortBy: irrigationLogsSortBy,
-        sortDirection: irrigationLogsSortDir
+        page,
+        pageSize,
+        sortBy,
+        sortDirection: sortDir
       });
 
       if (error) {
@@ -802,8 +849,8 @@ export default function Dashboard() {
       }
 
       const total = typeof count === 'number' ? count : 0;
-      const totalPages = Math.max(1, Math.ceil(total / irrigationLogsPageSize));
-      if (irrigationLogsPage > totalPages) {
+      const totalPages = Math.max(1, Math.ceil(total / pageSize));
+      if (page > totalPages) {
         setIrrigationLogsPage(totalPages);
         return;
       }
