@@ -177,15 +177,12 @@ export const connectMqtt = async (): Promise<boolean> => {
 
       activeClient.on('error', (error) => {
         if (client !== activeClient) return;
-        console.error('❌ MQTT connection error:', error);
-        isConnected = false;
-        try {
-          activeClient.end(true);
-        } catch {}
-        if (client === activeClient) {
-          client = null;
+        if ((error as any)?.message?.includes('Keepalive timeout')) {
+          console.warn('⚠️ MQTT keepalive timeout, connection will be closed by broker');
+        } else {
+          console.error('❌ MQTT connection error:', error);
         }
-        connectionListeners.forEach(listener => listener(false));
+        isConnected = false;
         if (pingInterval) {
           clearInterval(pingInterval);
           pingInterval = null;

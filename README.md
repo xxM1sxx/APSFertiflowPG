@@ -18,11 +18,11 @@ Dokumen ini merangkum topik MQTT yang digunakan aplikasi dan contoh payload agar
 
 ```
 {
-  "waterFlow": 1.2,      // liter/menit (opsional: "water_flow")
-  "pressure": 2.4,       // bar
-  "ec": 1.8,             // μS/cm (opsional: "conductivity")
-  "ultrasonic1": 120,    // cm (opsional: "ultrasonic_1")
-  "ultrasonic2": 115     // cm (opsional: "ultrasonic_2")
+  "waterFlow": 1.2,     
+  "pressure": 2.4,       
+  "ec": 1.8,             
+  "ultrasonic1": 120,    
+  "ultrasonic2": 115     
 }
 ```
 
