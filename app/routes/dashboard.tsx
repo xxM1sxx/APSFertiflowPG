@@ -2480,18 +2480,9 @@ export default function Dashboard() {
                       {phaseIrrigationSchedules.map((schedule) => (
                         <div key={schedule.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 md:p-4 bg-gray-50 rounded-lg">
                           <div className="flex items-center gap-3 md:gap-4 flex-wrap">
-                            <TimeHMInput
-                              value={schedule.time}
-                              onChange={(v) =>
-                                updatePhaseIrrigationScheduleField(
-                                  schedule.id,
-                                  selectedPhaseForSchedule,
-                                  'time',
-                                  v
-                                )
-                              }
-                              className="w-full sm:w-auto p-2.5 md:p-3 border border-gray-300 rounded focus-within:ring-2 focus-within:ring-green-500 focus-within:border-transparent bg-white"
-                            />
+                            <div className="px-3 py-2 md:px-4 md:py-2.5 rounded border border-gray-300 bg-white text-sm font-medium text-gray-900">
+                              {schedule.time}
+                            </div>
                             <label className="flex items-center gap-2">
                               <input
                                 type="checkbox"
