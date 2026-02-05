@@ -1,98 +1,56 @@
-import { createClient } from '@supabase/supabase-js';
+type ApiError = { message: string };
 
-declare global {
-  interface Window {
-    __ENV?: Record<string, string | undefined>;
-  }
-}
+async function apiRequest<T>(path: string, options?: RequestInit): Promise<{ data: T | null; error: ApiError | null; count?: number }> {
+  const response = await fetch(path, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(options?.headers || {})
+    },
+    credentials: 'include'
+  });
 
-const runtimeEnv =
-  typeof window !== 'undefined' && window.__ENV ? window.__ENV : undefined;
-
-const processEnv = (globalThis as any).process?.env as
-  | Record<string, string | undefined>
-  | undefined;
-
-const supabaseUrlRaw =
-  runtimeEnv?.VITE_SUPABASE_URL ||
-  runtimeEnv?.SUPABASE_URL ||
-  runtimeEnv?.NEXT_PUBLIC_SUPABASE_URL ||
-  import.meta.env.VITE_SUPABASE_URL ||
-  processEnv?.VITE_SUPABASE_URL ||
-  processEnv?.SUPABASE_URL ||
-  processEnv?.NEXT_PUBLIC_SUPABASE_URL;
-
-const supabaseAnonKeyRaw =
-  runtimeEnv?.VITE_SUPABASE_ANON_KEY ||
-  runtimeEnv?.SUPABASE_ANON_KEY ||
-  runtimeEnv?.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-  import.meta.env.VITE_SUPABASE_ANON_KEY ||
-  processEnv?.VITE_SUPABASE_ANON_KEY ||
-  processEnv?.SUPABASE_ANON_KEY ||
-  processEnv?.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-
-const supabaseUrl = supabaseUrlRaw?.trim();
-const supabaseAnonKey = supabaseAnonKeyRaw?.trim();
-
-if (!supabaseUrl || !supabaseAnonKey) {
-  throw new Error('Missing Supabase environment variables');
-}
-
-export const supabase = createClient(supabaseUrl, supabaseAnonKey);
-
-function generateMqttId() {
-  const cryptoObj = (globalThis as any).crypto as
-    | { randomUUID?: () => string; getRandomValues?: (arr: Uint8Array) => Uint8Array }
-    | undefined;
-
-  if (cryptoObj?.randomUUID) {
-    return cryptoObj.randomUUID();
+  const text = await response.text();
+  let payload: any = null;
+  try {
+    payload = text ? JSON.parse(text) : null;
+  } catch {
+    payload = null;
   }
 
-  const bytes = new Uint8Array(16);
-  if (cryptoObj?.getRandomValues) {
-    cryptoObj.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i++) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
+  if (!response.ok) {
+    return {
+      data: null,
+      error: payload?.error || { message: payload?.message || text || response.statusText },
+      count: payload?.count
+    };
   }
 
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  return {
+    data: payload?.data ?? null,
+    error: payload?.error ?? null,
+    count: payload?.count
+  };
 }
 
 export async function signUp(email: string, password: string, metadata?: { name?: string; phone?: string }) {
-  const { data, error } = await supabase.auth.signUp({
-    email,
-    password,
-    options: {
-      data: {
-        full_name: metadata?.name,
-        phone: metadata?.phone,
-      }
-    }
+  return apiRequest<{ user: { id: string; email: string } }>('\/api\/auth\/register', {
+    method: 'POST',
+    body: JSON.stringify({
+      email,
+      password,
+      name: metadata?.name,
+      phone: metadata?.phone
+    })
   });
-  if (!error) {
-    await getUserMqttId();
-  }
-  return { data, error };
 }
 
 export async function getLatestSensorReading() {
-  const { data, error } = await supabase
-    .from('sensor_readings')
-    .select('*')
-    .order('created_at', { ascending: false })
-    .limit(1)
-    .single();
-  
-  return { data, error };
+  return apiRequest<any>('\/api\/sensor-readings\/latest', {
+    method: 'GET'
+  });
 }
 
-/**
- * Save sensor data to database
- */
 export async function saveSensorReading(sensorData: {
   water_flow: number;
   pressure: number;
@@ -101,58 +59,43 @@ export async function saveSensorReading(sensorData: {
   ultrasonic2: number;
   device_id?: string;
 }) {
-  const { data: session } = await getSession();
-  const userId = session?.session?.user?.id;
-  
-  const { data, error } = await supabase
-    .from('sensor_readings')
-    .insert([{
-      user_id: userId,
-      water_flow: sensorData.water_flow,
-      pressure: sensorData.pressure,
-      ec: sensorData.ec,
-      ultrasonic1: sensorData.ultrasonic1,
-      ultrasonic2: sensorData.ultrasonic2,
-      mqtt_client_id: sensorData.device_id || 'esp32-default',
-      created_at: new Date().toISOString()
-    }]);
-  
-  return { data, error };
+  return apiRequest<any>('\/api\/sensor-readings', {
+    method: 'POST',
+    body: JSON.stringify(sensorData)
+  });
 }
 
 export async function signIn(email: string, password: string) {
-  const { data, error } = await supabase.auth.signInWithPassword({
-    email,
-    password,
+  return apiRequest<{ session: { user: any } }>('\/api\/auth\/login', {
+    method: 'POST',
+    body: JSON.stringify({ email, password })
   });
-  if (!error) {
-    await getUserMqttId();
-  }
-  return { data, error };
 }
 
 export async function signOut() {
-  const { error } = await supabase.auth.signOut();
-  return { error };
+  return apiRequest<null>('\/api\/auth\/logout', {
+    method: 'POST'
+  });
 }
 
 export async function getSession() {
-  const { data, error } = await supabase.auth.getSession();
-  return { data, error };
+  return apiRequest<{ session: { user: any } | null }>('\/api\/auth\/session', {
+    method: 'GET'
+  });
 }
 
 export async function updatePassword(newPassword: string) {
-  const { data, error } = await supabase.auth.updateUser({
-    password: newPassword
+  return apiRequest<null>('\/api\/auth\/password', {
+    method: 'POST',
+    body: JSON.stringify({ newPassword })
   });
-  return { data, error };
 }
 
 export async function updateUserProfile(updates: { full_name?: string; phone?: string }) {
-  const { data, error } = await supabase.auth.updateUser({
-    data: updates
+  return apiRequest<{ user: { id: string; email: string; user_metadata: { full_name?: string; phone?: string } } }>('\/api\/auth\/profile', {
+    method: 'POST',
+    body: JSON.stringify(updates)
   });
-  return { data, error };
 }
 
 // Planting Phases CRUD Functions
@@ -167,38 +110,29 @@ export interface PlantingPhase {
 }
 
 export async function getPlantingPhases() {
-  const { data, error } = await supabase
-    .from('planting_phases')
-    .select('*')
-    .order('created_at', { ascending: false });
-  return { data, error };
+  return apiRequest<PlantingPhase[]>('\/api\/planting-phases', {
+    method: 'GET'
+  });
 }
 
 export async function createPlantingPhase(phase: Omit<PlantingPhase, 'id' | 'created_at' | 'updated_at'>) {
-  const { data, error } = await supabase
-    .from('planting_phases')
-    .insert([phase])
-    .select()
-    .single();
-  return { data, error };
+  return apiRequest<PlantingPhase>('\/api\/planting-phases', {
+    method: 'POST',
+    body: JSON.stringify(phase)
+  });
 }
 
 export async function updatePlantingPhase(id: string, updates: Partial<Omit<PlantingPhase, 'id' | 'created_at' | 'updated_at'>>) {
-  const { data, error } = await supabase
-    .from('planting_phases')
-    .update(updates)
-    .eq('id', id)
-    .select()
-    .single();
-  return { data, error };
+  return apiRequest<PlantingPhase>(`/api/planting-phases/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(updates)
+  });
 }
 
 export async function deletePlantingPhase(id: string) {
-  const { data, error } = await supabase
-    .from('planting_phases')
-    .delete()
-    .eq('id', id);
-  return { data, error };
+  return apiRequest<null>(`/api/planting-phases/${id}`, {
+    method: 'DELETE'
+  });
 }
 
 // Fertigation Lands Types and Functions
@@ -248,80 +182,51 @@ export type IrrigationLogSortColumn =
 
 // Fertigation Lands CRUD
 export async function getFertigationLands() {
-  const { data, error } = await supabase
-    .from('fertigation_lands')
-    .select(`
-      *,
-      planting_phases (
-        id,
-        nama_fase_tanam,
-        kebutuhan_air,
-        target_ec
-      )
-    `)
-    .order('name');
-  return { data, error };
+  return apiRequest<FertigationLand[]>('\/api\/fertigation-lands', {
+    method: 'GET'
+  });
 }
 
 export async function updateFertigationLand(id: string, updates: Partial<FertigationLand>) {
-  const { data, error } = await supabase
-    .from('fertigation_lands')
-    .update(updates)
-    .eq('id', id)
-    .select();
-  return { data, error };
+  return apiRequest<FertigationLand>(`/api/fertigation-lands/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(updates)
+  });
 }
 
 // Irrigation Schedules CRUD
 export async function getIrrigationSchedules(landId?: string, phaseId?: string) {
-  let query = supabase
-    .from('irrigation_schedules')
-    .select('*');
-  
-  if (landId) {
-    query = query.eq('land_id', landId);
-  }
-  
-  if (phaseId) {
-    query = query.eq('phase_id', phaseId);
-  }
-  
-  const { data, error } = await query.order('time');
-  return { data, error };
+  const params = new URLSearchParams();
+  if (landId) params.set('landId', landId);
+  if (phaseId) params.set('phaseId', phaseId);
+  const query = params.toString() ? `?${params.toString()}` : '';
+  return apiRequest<IrrigationSchedule[]>(`/api/irrigation-schedules${query}`, {
+    method: 'GET'
+  });
 }
 
 export async function getIrrigationSchedulesByPhase(phaseId: string) {
-  const { data, error } = await supabase
-    .from('irrigation_schedules')
-    .select('*')
-    .eq('phase_id', phaseId)
-    .order('time');
-  return { data, error };
+  return getIrrigationSchedules(undefined, phaseId);
 }
 
 export async function createIrrigationSchedule(schedule: Omit<IrrigationSchedule, 'id' | 'created_at' | 'updated_at'>) {
-  const { data, error } = await supabase
-    .from('irrigation_schedules')
-    .insert(schedule)
-    .select();
-  return { data, error };
+  return apiRequest<IrrigationSchedule>('\/api\/irrigation-schedules', {
+    method: 'POST',
+    body: JSON.stringify(schedule)
+  });
 }
 
 export async function updateIrrigationSchedule(id: string, updates: Partial<IrrigationSchedule>) {
-  const { data, error } = await supabase
-    .from('irrigation_schedules')
-    .update(updates)
-    .eq('id', id)
-    .select();
-  return { data, error };
+  return apiRequest<IrrigationSchedule>(`/api/irrigation-schedules/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(updates)
+  });
 }
 
 export async function deleteIrrigationSchedule(id: string) {
-  const { data, error } = await supabase
-    .from('irrigation_schedules')
-    .delete()
-    .eq('id', id);
-  return { data, error };
+  return apiRequest<null>(`/api/irrigation-schedules/${id}`, {
+    method: 'DELETE'
+  });
 }
 
 export async function getIrrigationLogs(options?: {
@@ -330,28 +235,20 @@ export async function getIrrigationLogs(options?: {
   sortBy?: IrrigationLogSortColumn;
   sortDirection?: 'asc' | 'desc';
 }) {
-  const { data: { user } } = await supabase.auth.getUser();
-
-  if (!user) {
-    return { data: null, count: 0, error: new Error('User not authenticated') };
-  }
-
   const page = options?.page && options.page > 0 ? options.page : 1;
   const pageSize = options?.pageSize && options.pageSize > 0 ? options.pageSize : 10;
   const sortBy: IrrigationLogSortColumn = options?.sortBy || 'created_at';
   const sortDirection = options?.sortDirection || 'desc';
+  const params = new URLSearchParams({
+    page: String(page),
+    pageSize: String(pageSize),
+    sortBy,
+    sortDirection
+  });
 
-  const from = (page - 1) * pageSize;
-  const to = from + pageSize - 1;
-
-  const { data, error, count } = await supabase
-    .from('irrigation_logs')
-    .select('*', { count: 'exact' })
-    .eq('user_id', user.id)
-    .order(sortBy, { ascending: sortDirection === 'asc' })
-    .range(from, to);
-
-  return { data, count: count ?? 0, error };
+  return apiRequest<IrrigationLog[]>(`/api/irrigation-logs?${params.toString()}`, {
+    method: 'GET'
+  });
 }
 
 // User MQTT ID Types and Functions
@@ -365,113 +262,26 @@ export interface UserMqttId {
 
 // Get or create MQTT ID for current user
 export async function getUserMqttId(): Promise<{ data: string | null; error: any }> {
-  try {
-    // Get current user
-    const { data: { user }, error: userError } = await supabase.auth.getUser();
-    
-    if (userError || !user) {
-      return { data: null, error: userError || new Error('User not authenticated') };
-    }
-
-    // Check if user already has an MQTT ID
-    const { data: existingMqttId, error: fetchError } = await supabase
-      .from('user_mqtt_ids')
-      .select('mqtt_id')
-      .eq('user_id', user.id)
-      .single();
-
-    if (fetchError && fetchError.code !== 'PGRST116') { // PGRST116 = no rows returned
-      return { data: null, error: fetchError };
-    }
-
-    // If MQTT ID exists, return it
-    if (existingMqttId) {
-      return { data: existingMqttId.mqtt_id, error: null };
-    }
-
-    let mqttId: string | null = null;
-    const { data: rpcMqttId, error: generateError } = await supabase.rpc('generate_unique_mqtt_id');
-    if (!generateError && rpcMqttId) {
-      mqttId = rpcMqttId;
-    } else {
-      mqttId = generateMqttId();
-    }
-
-    const { data: insertedData, error: insertError } = await supabase
-      .from('user_mqtt_ids')
-      .upsert(
-        {
-          user_id: user.id,
-          mqtt_id: mqttId,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'user_id' }
-      )
-      .select('mqtt_id')
-      .single();
-
-    if (insertError) {
-      return { data: null, error: insertError };
-    }
-
-    return { data: insertedData.mqtt_id, error: null };
-  } catch (error) {
-    return { data: null, error };
-  }
+  const result = await apiRequest<{ mqtt_id: string }>('\/api\/user-mqtt-ids\/ensure', {
+    method: 'POST'
+  });
+  return { data: result.data?.mqtt_id ?? null, error: result.error };
 }
 
 // Get MQTT ID for a specific user (admin function)
 export async function getMqttIdForUser(userId: string): Promise<{ data: string | null; error: any }> {
-  const { data, error } = await supabase
-    .from('user_mqtt_ids')
-    .select('mqtt_id')
-    .eq('user_id', userId)
-    .single();
-
-  if (error && error.code !== 'PGRST116') {
-    return { data: null, error };
-  }
-
-  return { data: data?.mqtt_id || null, error: null };
+  const result = await apiRequest<{ mqtt_id: string }>(`/api/user-mqtt-ids/${userId}`, {
+    method: 'GET'
+  });
+  return { data: result.data?.mqtt_id ?? null, error: result.error };
 }
 
 // Regenerate MQTT ID for current user
 export async function regenerateUserMqttId(): Promise<{ data: string | null; error: any }> {
-  try {
-    // Get current user
-    const { data: { user }, error: userError } = await supabase.auth.getUser();
-    
-    if (userError || !user) {
-      return { data: null, error: userError || new Error('User not authenticated') };
-    }
-
-    // Generate new MQTT ID
-    const { data: newMqttId, error: generateError } = await supabase
-      .rpc('generate_unique_mqtt_id');
-
-    if (generateError) {
-      return { data: null, error: generateError };
-    }
-
-    // Update or insert MQTT ID
-    const { data: upsertedData, error: upsertError } = await supabase
-      .from('user_mqtt_ids')
-      .upsert({
-        user_id: user.id,
-        mqtt_id: newMqttId,
-        updated_at: new Date().toISOString()
-      })
-      .select('mqtt_id')
-      .single();
-
-    if (upsertError) {
-      return { data: null, error: upsertError };
-    }
-
-    return { data: upsertedData.mqtt_id, error: null };
-  } catch (error) {
-    return { data: null, error };
-  }
+  const result = await apiRequest<{ mqtt_id: string }>('\/api\/user-mqtt-ids\/regenerate', {
+    method: 'POST'
+  });
+  return { data: result.data?.mqtt_id ?? null, error: result.error };
 }
 
 // Relay Status Interface and Functions
@@ -490,64 +300,21 @@ export interface RelayStatus {
 }
 
 export async function getRelayStatus() {
-  const { data: { user } } = await supabase.auth.getUser();
-  
-  if (!user) {
-    return { data: null, error: new Error('User not authenticated') };
-  }
-  
-  const { data, error } = await supabase
-    .from('valve_status')
-    .select('*')
-    .eq('user_id', user.id)
-    .single();
-  
-  // Treat "no rows" as null data rather than error
-  if (error && (error as any).code === 'PGRST116') {
-    return { data: null, error: null };
-  }
-  
-  return { data, error };
+  return apiRequest<RelayStatus | null>('\/api\/valve-status', {
+    method: 'GET'
+  });
 }
 
 export async function upsertRelayStatus(relayStatus: Omit<RelayStatus, 'id' | 'user_id' | 'created_at' | 'updated_at'>) {
-  const { data: { user } } = await supabase.auth.getUser();
-  
-  if (!user) {
-    return { data: null, error: new Error('User not authenticated') };
-  }
-  
-  const { data, error } = await supabase
-    .from('valve_status')
-    .upsert(
-      {
-        user_id: user.id,
-        ...relayStatus,
-        updated_at: new Date().toISOString()
-      },
-      { onConflict: 'user_id' }
-    )
-    .select()
-    .single();
-  
-  return { data, error };
+  return apiRequest<RelayStatus>('\/api\/valve-status', {
+    method: 'POST',
+    body: JSON.stringify(relayStatus)
+  });
 }
 
 export async function createRelayStatus(relayStatus: Omit<RelayStatus, 'id' | 'user_id' | 'created_at' | 'updated_at'>) {
-  const { data: { user } } = await supabase.auth.getUser();
-  
-  if (!user) {
-    return { data: null, error: new Error('User not authenticated') };
-  }
-
-  const { data, error } = await supabase
-    .from('valve_status')
-    .insert([{
-      user_id: user.id,
-      ...relayStatus
-    }])
-    .select()
-    .single();
-  
-  return { data, error };
+  return apiRequest<RelayStatus>('\/api\/valve-status\/create', {
+    method: 'POST',
+    body: JSON.stringify(relayStatus)
+  });
 }

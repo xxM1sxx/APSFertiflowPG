@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import Gauge from '../components/Gauge';
 import Tank from '../components/Tank';
 import { useNavigate } from 'react-router';
-import { getSession, signOut, supabase, updatePassword, updateUserProfile, getPlantingPhases, createPlantingPhase, updatePlantingPhase, deletePlantingPhase, getFertigationLands, updateFertigationLand, getIrrigationSchedules, createIrrigationSchedule, updateIrrigationSchedule, deleteIrrigationSchedule, getIrrigationSchedulesByPhase, getRelayStatus, upsertRelayStatus, saveSensorReading, getLatestSensorReading, getIrrigationLogs, type RelayStatus } from '../lib/supabase';
+import { getSession, signOut, updatePassword, updateUserProfile, getPlantingPhases, createPlantingPhase, updatePlantingPhase, deletePlantingPhase, getFertigationLands, updateFertigationLand, getIrrigationSchedules, createIrrigationSchedule, updateIrrigationSchedule, deleteIrrigationSchedule, getIrrigationSchedulesByPhase, getRelayStatus, upsertRelayStatus, saveSensorReading, getLatestSensorReading, getIrrigationLogs, type RelayStatus } from '../lib/supabase';
 import type { PlantingPhase, FertigationLand, IrrigationSchedule, IrrigationLog, IrrigationLogSortColumn } from '../lib/supabase';
 import { subscribeTopic, unsubscribeTopic, publish, mqttTopics, sendIrrigationConfig, sendMultipleIrrigationConfigs, type IrrigationConfig } from '../lib/mqtt';
 import MqttManager from '../lib/mqttManager';
@@ -497,19 +497,20 @@ export default function Dashboard() {
 
     const checkSession = async () => {
       try {
-        const { data: session } = await getSession();
-        if (!session.session) {
+        const { data } = await getSession();
+        const session = data?.session;
+        if (!session) {
           navigate('/');
         } else {
-          setUser(session.session.user);
+          setUser(session.user);
           setUserProfile({
-            full_name: session.session.user.user_metadata?.full_name || '',
-            phone: session.session.user.user_metadata?.phone || '',
-            email: session.session.user.email || ''
+            full_name: session.user.user_metadata?.full_name || '',
+            phone: session.user.user_metadata?.phone || '',
+            email: session.user.email || ''
           });
           
-          console.log('👤 User logged in:', session.session.user.id);
-          console.log('📡 Setting up MQTT with user ID:', session.session.user.id);
+          console.log('👤 User logged in:', session.user.id);
+          console.log('📡 Setting up MQTT with user ID:', session.user.id);
           
           // Load planting phases data
           loadPlantingPhases();
@@ -639,51 +640,13 @@ export default function Dashboard() {
 
   useEffect(() => {
     if (activeMenu !== 'log') return;
-    if (!user?.id) return;
 
-    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const interval = setInterval(() => {
+      setIrrigationLogsRealtimeTick((v) => v + 1);
+    }, 5000);
 
-    const channel = supabase
-      .channel(`irrigation_logs_realtime_${user.id}`)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'irrigation_logs',
-          filter: `user_id=eq.${user.id}`,
-        },
-        (payload: any) => {
-          if (payload?.eventType === 'INSERT' && payload?.new?.id) {
-            const inserted = payload.new as IrrigationLog;
-            const page = irrigationLogsPageRef.current;
-            const pageSize = irrigationLogsPageSizeRef.current;
-            const sortBy = irrigationLogsSortByRef.current;
-            const sortDir = irrigationLogsSortDirRef.current;
-
-            if (page === 1 && sortBy === 'created_at' && sortDir === 'desc') {
-              setIrrigationLogs((prev) => {
-                if (prev.some((row) => row.id === inserted.id)) return prev;
-                return [inserted, ...prev].slice(0, pageSize);
-              });
-              setIrrigationLogsTotal((prev) => prev + 1);
-              return;
-            }
-          }
-
-          if (refreshTimer) clearTimeout(refreshTimer);
-          refreshTimer = setTimeout(() => {
-            setIrrigationLogsRealtimeTick((v) => v + 1);
-          }, 300);
-        }
-      )
-      .subscribe();
-
-    return () => {
-      if (refreshTimer) clearTimeout(refreshTimer);
-      supabase.removeChannel(channel);
-    };
-  }, [activeMenu, user?.id]);
+    return () => clearInterval(interval);
+  }, [activeMenu]);
 
 
 
@@ -900,7 +863,9 @@ export default function Dashboard() {
 
       // Load phase-based irrigation schedules for fertigation management display
       const phaseSchedulesMap: {[phaseId: string]: IrrigationSchedule[]} = {};
-      const uniquePhaseIds = [...new Set(landsData?.map(land => land.current_phase_id).filter(Boolean) || [])];
+      const uniquePhaseIds = Array.from(
+        new Set((landsData || []).map((land) => land.current_phase_id).filter((id): id is string => Boolean(id)))
+      );
       
       for (const phaseId of uniquePhaseIds) {
         const { data: phaseSchedules, error: phaseSchedulesError } = await getIrrigationSchedulesByPhase(phaseId);

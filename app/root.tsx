@@ -4,8 +4,7 @@ import {
   Meta,
   Outlet,
   Scripts,
-  ScrollRestoration,
-  useLoaderData,
+  ScrollRestoration
 } from "react-router";
 
 import type { Route } from "./+types/root";
@@ -29,27 +28,7 @@ export const links: Route.LinksFunction = () => [
   },
 ];
 
-export function loader() {
-  return {
-    env: {
-      VITE_SUPABASE_URL:
-        process.env.VITE_SUPABASE_URL ||
-        process.env.SUPABASE_URL ||
-        process.env.NEXT_PUBLIC_SUPABASE_URL ||
-        import.meta.env.VITE_SUPABASE_URL ||
-        "",
-      VITE_SUPABASE_ANON_KEY:
-        process.env.VITE_SUPABASE_ANON_KEY ||
-        process.env.SUPABASE_ANON_KEY ||
-        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-        import.meta.env.VITE_SUPABASE_ANON_KEY ||
-        "",
-    },
-  };
-}
-
 export function Layout({ children }: { children: React.ReactNode }) {
-  const data = useLoaderData<typeof loader>();
   return (
     <html lang="en">
       <head>
@@ -59,11 +38,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <Links />
       </head>
       <body>
-        <script
-          dangerouslySetInnerHTML={{
-            __html: `window.__ENV=${JSON.stringify(data.env)};`,
-          }}
-        />
         {children}
         <ScrollRestoration />
         <Scripts />

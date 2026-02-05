@@ -23,7 +23,7 @@ export default function Login() {
         throw error;
       }
 
-      if (data.session) {
+      if (data?.session) {
         navigate('/dashboard');
       }
     } catch (err: any) {
